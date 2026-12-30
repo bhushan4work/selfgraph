@@ -4667,14 +4667,17 @@ def effective_time(version: Relation | Preference | DecisionTrace) -> datetime:
     return aware(version.event_time or version.created_at)
 
 
-def _reasserts(prev: Relation, effective: datetime) -> bool:
+def _reasserts(prev: Relation, effective: datetime, retired_versions: Collection[str] = ()) -> bool:
     """Tell whether a write at an effective time brings a retired relation back as current.
 
     @param prev (Relation): the stored version.
     @param effective (datetime): the write's effective time.
-    @return (bool): True when prev is retired and the write is not earlier than its invalidation.
+    @param retired_versions (Collection[str]): self-retired source version ids that also allow reassertion.
+    @return (bool): True when prev is retired and the write reasserts it.
     """
-    return not prev.is_current and (prev.invalidated_at is None or effective >= prev.invalidated_at)
+    return not prev.is_current and (
+        prev.invalidated_at is None or effective >= prev.invalidated_at or prev.invalidated_by in retired_versions
+    )
 
 
 def _inherited_start(prev: Relation, contradiction: str, returns: bool, created_at: datetime) -> datetime | None:
@@ -6114,7 +6117,7 @@ async def upsert_relations(
             effective = aware(event_time or created_at)
             sources = counts.pop(rid, prev.source_count)
             merged_properties = _merge_props(prev.properties, rel.properties)
-            reassert = _reasserts(prev, effective) or prev.invalidated_by in retired_versions
+            reassert = _reasserts(prev, effective, retired_versions)
             unchanged = _json_equal(prev.properties, merged_properties) and to_iso(prev.event_time) == to_iso(
                 event_time
             )

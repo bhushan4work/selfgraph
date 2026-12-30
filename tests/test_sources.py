@@ -2212,20 +2212,20 @@ def test_saving_a_retired_dated_source_again_brings_its_relation_back():
     assert [r.id for r in run(g.relations.list()).items] == [relation_id(**WORKS)]
 
 
-@pytest.mark.parametrize("dated", [{}, {"event_time": "2025-01-01T00:00:00Z"}])
-def test_reinserting_new_text_for_a_retired_source_brings_back_dated_and_undated_relations(dated):
-    g = fresh_graph("sources")
-    facts = {"entities": PEOPLE[:2], "relations": [{**WORKS, **dated}]}
-    run(g.insert.text("Ann works at Acme.", source_id="note", facts=facts))
-    run(g.sources.retire("note"))
+def test_reinserting_new_text_for_a_retired_source_brings_back_dated_and_undated_relations():
+    for dated in ({}, {"event_time": "2025-01-01T00:00:00Z"}):
+        g = fresh_graph("sources")
+        facts = {"entities": PEOPLE[:2], "relations": [{**WORKS, **dated}]}
+        run(g.insert.text("Ann works at Acme.", source_id="note", facts=facts))
+        run(g.sources.retire("note"))
 
-    run(g.insert.text("Ann works at Acme again.", source_id="note", facts=facts))
+        run(g.insert.text("Ann works at Acme again.", source_id="note", facts=facts))
 
-    items = run(g.relations.list()).items
-    assert len(items) == 1
-    assert items[0].id == relation_id(**WORKS)
-    if dated:
-        assert items[0].event_time == datetime(2025, 1, 1, tzinfo=timezone.utc)
+        items = run(g.relations.list()).items
+        assert len(items) == 1
+        assert items[0].id == relation_id(**WORKS)
+        if dated:
+            assert items[0].event_time == datetime(2025, 1, 1, tzinfo=timezone.utc)
 
 
 def test_retired_source_versions_returns_only_self_retired_invalidators():

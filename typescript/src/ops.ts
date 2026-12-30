@@ -4800,10 +4800,14 @@ export const effectiveTime = (version: Relation | Preference | DecisionTrace): D
  *
  * @param prev (Relation): the stored version.
  * @param effective (Date): the write's effective time.
- * @return (boolean): true when prev is retired and the write is not earlier than its invalidation.
+ * @param retiredVersions (ReadonlySet<string>): self-retired source version ids that also allow reassertion.
+ * @return (boolean): true when prev is retired and the write reasserts it.
  */
-const reasserts = (prev: Relation, effective: Date): boolean =>
-  !prev.is_current && (prev.invalidated_at === null || epochMicros(effective) >= epochMicros(prev.invalidated_at));
+const reasserts = (prev: Relation, effective: Date, retiredVersions?: ReadonlySet<string>): boolean =>
+  !prev.is_current &&
+  (prev.invalidated_at === null ||
+    epochMicros(effective) >= epochMicros(prev.invalidated_at) ||
+    (prev.invalidated_by !== null && retiredVersions?.has(prev.invalidated_by) === true));
 
 /**
  * Tell whether a retirement was by a source version that stopped stating the relation, not by a rival.
@@ -6467,8 +6471,7 @@ export async function upsertRelations(
       const effective = eventTime ?? createdAt;
       const sources = takeCount(counts, rid, prev.source_count);
       const mergedProperties = mergeProps(prev.properties, rel.properties);
-      let reassert =
-        reasserts(prev, effective) || (prev.invalidated_by !== null && retiredVersions.has(prev.invalidated_by));
+      let reassert = reasserts(prev, effective, retiredVersions);
       const unchanged = deepEqual(prev.properties, mergedProperties) && toIso(prev.event_time) === toIso(eventTime);
       if (
         unchanged &&
