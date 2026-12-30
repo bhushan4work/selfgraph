@@ -2210,3 +2210,44 @@ def test_saving_a_retired_dated_source_again_brings_its_relation_back():
     run(g.insert.text(note, source_id="note", facts=facts))
 
     assert [r.id for r in run(g.relations.list()).items] == [relation_id(**WORKS)]
+
+
+@pytest.mark.parametrize("dated", [{}, {"event_time": "2025-01-01T00:00:00Z"}])
+def test_reinserting_new_text_for_a_retired_source_brings_back_dated_and_undated_relations(dated):
+    g = fresh_graph("sources")
+    facts = {"entities": PEOPLE[:2], "relations": [{**WORKS, **dated}]}
+    run(g.insert.text("Ann works at Acme.", source_id="note", facts=facts))
+    run(g.sources.retire("note"))
+
+    run(g.insert.text("Ann works at Acme again.", source_id="note", facts=facts))
+
+    items = run(g.relations.list()).items
+    assert len(items) == 1
+    assert items[0].id == relation_id(**WORKS)
+    if dated:
+        assert items[0].event_time == datetime(2025, 1, 1, tzinfo=timezone.utc)
+
+
+def test_retired_source_versions_returns_only_self_retired_invalidators():
+    g = fresh_graph("sources")
+    facts = {"entities": PEOPLE[:2], "relations": [{**WORKS, "event_time": "2025-01-01T00:00:00Z"}]}
+    first = run(g.insert.text("Ann works at Acme.", source_id="note", facts=facts))
+    run(g.sources.retire("note"))
+
+    stored = {
+        "r1": {"props": {"is_current": False, "invalidated_by": first.source_version}},
+        "r2": {"props": {"is_current": False, "invalidated_by": "relation:rival"}},
+        "r3": {"props": {"is_current": True, "invalidated_by": first.source_version}},
+    }
+    assert run(_ops._retired_source_versions(g.store, g.namespace, stored)) == {first.source_version}
+
+    second = run(
+        g.insert.text(
+            "Ann works at Acme again.",
+            source_id="note",
+            replace_source=True,
+            facts={"entities": PEOPLE[:2], "relations": []},
+        )
+    )
+    stored["r4"] = {"props": {"is_current": False, "invalidated_by": second.source_version}}
+    assert run(_ops._retired_source_versions(g.store, g.namespace, stored)) == {first.source_version}

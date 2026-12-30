@@ -1615,6 +1615,24 @@ function suite(spec: StoreSpec): void {
     expect((await g.sources.retire("note")).source_diff!.retired).toEqual([works]);
     expect((await g.relations.list()).items).toEqual([]);
   });
+
+  it("brings back dated and undated relations when new text is inserted for a retired source", async () => {
+    for (const dated of [{}, { event_time: "2025-01-01T00:00:00Z" }]) {
+      const g = open();
+      const facts = { entities: PEOPLE.slice(0, 2), relations: [{ ...WORKS, ...dated }] };
+      await g.insert.text("Ann works at Acme.", { source_id: "note", facts });
+      await g.sources.retire("note");
+
+      await g.insert.text("Ann works at Acme again.", { source_id: "note", facts });
+
+      const items = (await g.relations.list()).items;
+      expect(items).toHaveLength(1);
+      expect(items[0]!.id).toBe(relationId(WORKS.from_entity, WORKS.type, WORKS.to_entity));
+      if ("event_time" in dated) {
+        expect(items[0]!.event_time).toEqual(new Date("2025-01-01T00:00:00Z"));
+      }
+    }
+  });
 }
 
 await forEachStore("sources", suite);
