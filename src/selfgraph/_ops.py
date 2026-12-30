@@ -4725,6 +4725,25 @@ def _by_source(by: str | None) -> bool:
     return (by or "").startswith("sv:")
 
 
+async def _retired_source_versions(runner: GraphPrimitives, ns: str, stored: Mapping[str, dict]) -> set[str]:
+    """List the source versions among some stored relations' invalidators that retired themselves.
+
+    @param runner (GraphPrimitives): graph runner.
+    @param ns (str): namespace.
+    @param stored (Mapping[str, dict]): the stored edge rows keyed by relation id.
+    @return (set[str]): the self-retired source version ids.
+    """
+    ids = _dedup_list(
+        by
+        for edge in stored.values()
+        if not edge["props"]["is_current"] and _by_source(by := edge["props"].get("invalidated_by"))
+    )
+    if not ids:
+        return set()
+    rows = await _nodes_by_id(runner, ns, L_SOURCE_VERSION, ids)
+    return {vid for vid, row in rows.items() if row.get("replaced_by") == vid}
+
+
 def _run_start(versions: Iterable[Relation | Preference]) -> datetime:
     """When a version's latest unbroken stretch of validity began; a reassertion after a retirement starts a new one.
 
@@ -6064,6 +6083,7 @@ async def upsert_relations(
     moved: dict[str, None] = {}
     starts = {rid: default_event_time if rel.event_time is None else rel.event_time for rid, _, rel, _ in keyed}
     starts.update(await _corrected_relations(runner, ns, stored, starts))
+    retired_versions = await _retired_source_versions(runner, ns, stored)
     for rid, rtype, rel, _ in keyed:
         named = starts[rid]
         edge = current.get(rid)
@@ -6094,7 +6114,7 @@ async def upsert_relations(
             effective = aware(event_time or created_at)
             sources = counts.pop(rid, prev.source_count)
             merged_properties = _merge_props(prev.properties, rel.properties)
-            reassert = _reasserts(prev, effective)
+            reassert = _reasserts(prev, effective) or prev.invalidated_by in retired_versions
             unchanged = _json_equal(prev.properties, merged_properties) and to_iso(prev.event_time) == to_iso(
                 event_time
             )

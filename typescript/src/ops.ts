@@ -4813,6 +4813,29 @@ const reasserts = (prev: Relation, effective: Date): boolean =>
  */
 const bySource = (by: unknown): boolean => typeof by === "string" && by.startsWith("sv:");
 
+/**
+ * List the source versions among some stored relations' invalidators that retired themselves.
+ *
+ * @param runner (Runner): the graph runner.
+ * @param ns (string): the namespace.
+ * @param stored (Map<string, EdgeRow>): the stored edge rows keyed by relation id.
+ * @return (Promise<Set<string>>): the self-retired source version ids.
+ */
+async function retiredSourceVersions(runner: Runner, ns: string, stored: Map<string, EdgeRow>): Promise<Set<string>> {
+  const ids = dedupList(
+    [...stored.values()]
+      .filter((edge) => !edge.props.is_current && bySource(edge.props.invalidated_by))
+      .map((edge) => edge.props.invalidated_by as string),
+  );
+  if (ids.length === 0) return new Set();
+  const rows = await nodesById(runner, ns, L_SOURCE_VERSION, ids);
+  const retired = new Set<string>();
+  for (const [vid, row] of rows) {
+    if (row.replaced_by === vid) retired.add(vid);
+  }
+  return retired;
+}
+
 type Slot = readonly [string, string, string];
 type Rank = readonly number[];
 
@@ -6414,6 +6437,7 @@ export async function upsertRelations(
   const moved = new Set<string>();
   const starts = new Map(keyed.map((k) => [k.rid, k.rel.event_time ?? defaultEventTime ?? null] as const));
   for (const [rid, start] of await correctedRelations(runner, ns, stored, starts)) starts.set(rid, start);
+  const retiredVersions = await retiredSourceVersions(runner, ns, stored);
   for (const { rid, rtype, rel } of keyed) {
     const named = starts.get(rid)!;
     let edge = current.get(rid);
@@ -6443,7 +6467,8 @@ export async function upsertRelations(
       const effective = eventTime ?? createdAt;
       const sources = takeCount(counts, rid, prev.source_count);
       const mergedProperties = mergeProps(prev.properties, rel.properties);
-      let reassert = reasserts(prev, effective);
+      let reassert =
+        reasserts(prev, effective) || (prev.invalidated_by !== null && retiredVersions.has(prev.invalidated_by));
       const unchanged = deepEqual(prev.properties, mergedProperties) && toIso(prev.event_time) === toIso(eventTime);
       if (
         unchanged &&
