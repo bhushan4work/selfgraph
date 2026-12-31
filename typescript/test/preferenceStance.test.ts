@@ -1005,14 +1005,14 @@ function suite(spec: StoreSpec) {
       year?: number,
       extra: { id?: string; strength?: number } = {},
     ) => {
-      const pref: Record<string, unknown> = {
+      const pref = {
         subject_entity: "team:core",
         key: "chat",
         value_entity: "tool:slack",
         stance,
         ...extra,
+        ...(year !== undefined ? { event_time: `${year}-01-01` } : {}),
       };
-      if (year !== undefined) pref.event_time = `${year}-01-01`;
       return g.insert.facts({ preferences: [pref] }, { source_id });
     };
 

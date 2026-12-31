@@ -11328,8 +11328,7 @@ async def _load_slot_edges(
     return [
         e
         for e in edges
-        if _is_preference_type(e["type"])
-        and ((p := _preference_of(e)).subject_entity, p.key, p.value_entity) in wanted
+        if _is_preference_type(e["type"]) and ((p := _preference_of(e)).subject_entity, p.key, p.value_entity) in wanted
     ]
 
 
@@ -11349,10 +11348,12 @@ async def _sync_stance_intervals(
     @param created_at (datetime): write timestamp.
     @return (None): nothing.
     """
-    slots = _dedup_list(
-        (pref.subject_entity, pref.key, pref.value_entity)
-        for pid in _dedup_list(item[0] for item in dated)
-        if (pref := stored.get(pid)) is not None
+    slots = list(
+        dict.fromkeys(
+            (pref.subject_entity, pref.key, pref.value_entity)
+            for pid in _dedup_list(item[0] for item in dated)
+            if (pref := stored.get(pid)) is not None
+        )
     )
     if not slots:
         return
