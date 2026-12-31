@@ -942,6 +942,48 @@ function suite(spec: StoreSpec) {
     expect(await said("2023-01-01", "2025-01-01")).toEqual(["prefers", "avoids"]);
   });
 
+  it("matches chronological order when a dated stance is restated out of order", async () => {
+    const entities = [
+      { type: "Team", name: "Core" },
+      { type: "Tool", name: "Slack" },
+    ];
+    const notes: Array<["preference" | "disinterest", number]> = [
+      ["preference", 2021],
+      ["disinterest", 2012],
+      ["disinterest", 2017],
+      ["preference", 2015],
+    ];
+    const orders = [
+      notes,
+      [...notes].sort((a, b) => a[1] - b[1]),
+      [
+        ["preference", 2021],
+        ["disinterest", 2012],
+        ["preference", 2015],
+        ["disinterest", 2017],
+      ] as Array<["preference" | "disinterest", number]>,
+    ];
+    for (const order of orders) {
+      const g = open();
+      await g.insert.facts({ entities });
+      for (const [stance, year] of order) {
+        const pref = { subject_entity: "team:core", key: "chat", value_entity: "tool:slack", stance };
+        const facts = { preferences: [{ ...pref, event_time: `${year}-01-01` }] };
+        await g.insert.facts(facts, { source_id: `note-${stance}-${year}` });
+      }
+      const at2018 = (await g.retrieve("what does Core think of Slack", { as_of: "2018-06-01" })).context;
+      expect(at2018).toContain("Core avoids Slack (chat)");
+      expect(at2018).not.toContain("Core prefers Slack (chat)");
+
+      const seen = [];
+      for (const year of [2013, 2016, 2018, 2022]) {
+        const context = (await g.retrieve("what does Core think of Slack", { as_of: `${year}-06-01` })).context;
+        seen.push(["prefers", "avoids"].filter((word) => context.includes(`Core ${word} Slack (chat)`)));
+      }
+      expect(seen).toEqual([["avoids"], ["prefers"], ["avoids"], ["prefers"]]);
+    }
+  });
+
   it.each([1, 2])(
     "correct revision %i keeps the opposite stance retired from the preference start",
     async (revision) => {

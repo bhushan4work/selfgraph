@@ -1070,3 +1070,28 @@ def test_opposite_stances_restated_across_revisions_hold_one_at_a_time():
     assert said("2021-01-01", "2022-01-01") == ["avoids"]
     assert said("2019-01-01", "2021-01-01") == ["prefers", "avoids"]
     assert said("2023-01-01", "2025-01-01") == ["prefers", "avoids"]
+
+
+def test_dated_stance_restatement_matches_chronological_order():
+    team = {"entities": [{"type": "Team", "name": "Core"}, {"type": "Tool", "name": "Slack"}]}
+    notes = [("preference", 2021), ("disinterest", 2012), ("disinterest", 2017), ("preference", 2015)]
+    orders = [
+        notes,
+        sorted(notes, key=lambda n: n[1]),
+        [("preference", 2021), ("disinterest", 2012), ("preference", 2015), ("disinterest", 2017)],
+    ]
+    for order in orders:
+        g = fresh_graph("prefs")
+        run(g.insert.facts(team))
+        for stance, year in order:
+            _state_stance(g, stance, year)
+
+        at_2018 = run(g.retrieve("what does Core think of Slack", as_of="2018-06-01")).context
+        assert "Core avoids Slack (chat)" in at_2018, order
+        assert "Core prefers Slack (chat)" not in at_2018, order
+
+        seen = []
+        for year in (2013, 2016, 2018, 2022):
+            context = run(g.retrieve("what does Core think of Slack", as_of=f"{year}-06-01")).context
+            seen.append([w for w in ("prefers", "avoids") if f"Core {w} Slack (chat)" in context])
+        assert seen == [["avoids"], ["prefers"], ["avoids"], ["prefers"]], order
