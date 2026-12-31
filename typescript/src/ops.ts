@@ -4800,14 +4800,14 @@ export const effectiveTime = (version: Relation | Preference | DecisionTrace): D
  *
  * @param prev (Relation): the stored version.
  * @param effective (Date): the write's effective time.
- * @param retiredVersions (ReadonlySet<string>): self-retired source version ids that also allow reassertion.
+ * @param retiredWithSource (ReadonlySet<string>): relation ids retired along with a self-retired source version.
  * @return (boolean): true when prev is retired and the write reasserts it.
  */
-const reasserts = (prev: Relation, effective: Date, retiredVersions?: ReadonlySet<string>): boolean =>
+const reasserts = (prev: Relation, effective: Date, retiredWithSource?: ReadonlySet<string>): boolean =>
   !prev.is_current &&
   (prev.invalidated_at === null ||
     epochMicros(effective) >= epochMicros(prev.invalidated_at) ||
-    (prev.invalidated_by !== null && retiredVersions?.has(prev.invalidated_by) === true));
+    retiredWithSource?.has(prev.id) === true);
 
 /**
  * Tell whether a retirement was by a source version that stopped stating the relation, not by a rival.
@@ -4818,26 +4818,39 @@ const reasserts = (prev: Relation, effective: Date, retiredVersions?: ReadonlySe
 const bySource = (by: unknown): boolean => typeof by === "string" && by.startsWith("sv:");
 
 /**
- * List the source versions among some stored relations' invalidators that retired themselves.
+ * List the stored relations that ended at the time their invalidator source version retired itself.
  *
  * @param runner (Runner): the graph runner.
  * @param ns (string): the namespace.
  * @param stored (Map<string, EdgeRow>): the stored edge rows keyed by relation id.
- * @return (Promise<Set<string>>): the self-retired source version ids.
+ * @return (Promise<Set<string>>): the relation ids retired along with a self-retired source version.
  */
-async function retiredSourceVersions(runner: Runner, ns: string, stored: Map<string, EdgeRow>): Promise<Set<string>> {
-  const ids = dedupList(
-    [...stored.values()]
-      .filter((edge) => !edge.props.is_current && bySource(edge.props.invalidated_by))
-      .map((edge) => edge.props.invalidated_by as string),
+async function retiredWithSource(runner: Runner, ns: string, stored: Map<string, EdgeRow>): Promise<Set<string>> {
+  const retired = [...stored.entries()].filter(
+    ([, edge]) => !edge.props.is_current && bySource(edge.props.invalidated_by),
   );
+  const ids = dedupList(retired.map(([, edge]) => edge.props.invalidated_by as string));
   if (ids.length === 0) return new Set();
   const rows = await nodesById(runner, ns, L_SOURCE_VERSION, ids);
-  const retired = new Set<string>();
+  const marks = new Map<string, readonly [Date | null, Date | null]>();
   for (const [vid, row] of rows) {
-    if (row.replaced_by === vid) retired.add(vid);
+    if (row.replaced_by !== vid) continue;
+    const history = loadsStored<Array<Record<string, string | null>>>(row, "replacements_json", [], "array");
+    const last = history.at(-1);
+    const known = last?.by === vid ? fromIso(last.known_at) : null;
+    marks.set(vid, [fromIso(row.replaced_at), known]);
   }
-  return retired;
+  const matched = new Set<string>();
+  for (const [rid, edge] of retired) {
+    const mark = marks.get(edge.props.invalidated_by as string);
+    if (mark === undefined || mark[0] === null) continue;
+    const end = fromIso(edge.props.invalidated_at);
+    if (end === null || epochMicros(end) !== epochMicros(mark[0])) continue;
+    const known = fromIso(edge.props.invalidated_known_at);
+    if (mark[1] !== null && (known === null || epochMicros(known) !== epochMicros(mark[1]))) continue;
+    matched.add(rid);
+  }
+  return matched;
 }
 
 type Slot = readonly [string, string, string];
@@ -6441,7 +6454,7 @@ export async function upsertRelations(
   const moved = new Set<string>();
   const starts = new Map(keyed.map((k) => [k.rid, k.rel.event_time ?? defaultEventTime ?? null] as const));
   for (const [rid, start] of await correctedRelations(runner, ns, stored, starts)) starts.set(rid, start);
-  const retiredVersions = await retiredSourceVersions(runner, ns, stored);
+  const retiredWithSourceIds = await retiredWithSource(runner, ns, stored);
   for (const { rid, rtype, rel } of keyed) {
     const named = starts.get(rid)!;
     let edge = current.get(rid);
@@ -6471,7 +6484,7 @@ export async function upsertRelations(
       const effective = eventTime ?? createdAt;
       const sources = takeCount(counts, rid, prev.source_count);
       const mergedProperties = mergeProps(prev.properties, rel.properties);
-      let reassert = reasserts(prev, effective, retiredVersions);
+      let reassert = reasserts(prev, effective, retiredWithSourceIds);
       const unchanged = deepEqual(prev.properties, mergedProperties) && toIso(prev.event_time) === toIso(eventTime);
       if (
         unchanged &&

@@ -4667,16 +4667,16 @@ def effective_time(version: Relation | Preference | DecisionTrace) -> datetime:
     return aware(version.event_time or version.created_at)
 
 
-def _reasserts(prev: Relation, effective: datetime, retired_versions: Collection[str] = ()) -> bool:
+def _reasserts(prev: Relation, effective: datetime, retired_with_source: Collection[str] = ()) -> bool:
     """Tell whether a write at an effective time brings a retired relation back as current.
 
     @param prev (Relation): the stored version.
     @param effective (datetime): the write's effective time.
-    @param retired_versions (Collection[str]): self-retired source version ids that also allow reassertion.
+    @param retired_with_source (Collection[str]): relation ids retired along with a self-retired source version.
     @return (bool): True when prev is retired and the write reasserts it.
     """
     return not prev.is_current and (
-        prev.invalidated_at is None or effective >= prev.invalidated_at or prev.invalidated_by in retired_versions
+        prev.invalidated_at is None or effective >= prev.invalidated_at or prev.id in retired_with_source
     )
 
 
@@ -4728,23 +4728,38 @@ def _by_source(by: str | None) -> bool:
     return (by or "").startswith("sv:")
 
 
-async def _retired_source_versions(runner: GraphPrimitives, ns: str, stored: Mapping[str, dict]) -> set[str]:
-    """List the source versions among some stored relations' invalidators that retired themselves.
+async def _retired_with_source(runner: GraphPrimitives, ns: str, stored: Mapping[str, dict]) -> set[str]:
+    """List the stored relations that ended at the time their invalidator source version retired itself.
 
     @param runner (GraphPrimitives): graph runner.
     @param ns (str): namespace.
     @param stored (Mapping[str, dict]): the stored edge rows keyed by relation id.
-    @return (set[str]): the self-retired source version ids.
+    @return (set[str]): the relation ids retired along with a self-retired source version.
     """
-    ids = _dedup_list(
-        by
-        for edge in stored.values()
-        if not edge["props"]["is_current"] and _by_source(by := edge["props"].get("invalidated_by"))
-    )
+    retired = [
+        (rid, edge["props"])
+        for rid, edge in stored.items()
+        if not edge["props"]["is_current"] and _by_source(edge["props"].get("invalidated_by"))
+    ]
+    ids = _dedup_list(props["invalidated_by"] for _, props in retired)
     if not ids:
         return set()
     rows = await _nodes_by_id(runner, ns, L_SOURCE_VERSION, ids)
-    return {vid for vid, row in rows.items() if row.get("replaced_by") == vid}
+    marks: dict[str, tuple[datetime | None, datetime | None]] = {}
+    for vid, row in rows.items():
+        if row.get("replaced_by") != vid:
+            continue
+        history = _stored_json(row, "replacements_json", [], list)
+        known = from_iso(history[-1].get("known_at")) if history and history[-1].get("by") == vid else None
+        marks[vid] = (from_iso(row.get("replaced_at")), known)
+    return {
+        rid
+        for rid, props in retired
+        if (mark := marks.get(props["invalidated_by"])) is not None
+        and mark[0] is not None
+        and from_iso(props.get("invalidated_at")) == mark[0]
+        and (mark[1] is None or from_iso(props.get("invalidated_known_at")) == mark[1])
+    }
 
 
 def _run_start(versions: Iterable[Relation | Preference]) -> datetime:
@@ -6086,7 +6101,7 @@ async def upsert_relations(
     moved: dict[str, None] = {}
     starts = {rid: default_event_time if rel.event_time is None else rel.event_time for rid, _, rel, _ in keyed}
     starts.update(await _corrected_relations(runner, ns, stored, starts))
-    retired_versions = await _retired_source_versions(runner, ns, stored)
+    retired_with_source = await _retired_with_source(runner, ns, stored)
     for rid, rtype, rel, _ in keyed:
         named = starts[rid]
         edge = current.get(rid)
@@ -6117,7 +6132,7 @@ async def upsert_relations(
             effective = aware(event_time or created_at)
             sources = counts.pop(rid, prev.source_count)
             merged_properties = _merge_props(prev.properties, rel.properties)
-            reassert = _reasserts(prev, effective, retired_versions)
+            reassert = _reasserts(prev, effective, retired_with_source)
             unchanged = _json_equal(prev.properties, merged_properties) and to_iso(prev.event_time) == to_iso(
                 event_time
             )
