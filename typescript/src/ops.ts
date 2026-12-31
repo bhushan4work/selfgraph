@@ -12492,8 +12492,7 @@ function runsMatch(group: ReadonlyMap<string, EdgeRow[]>, runs: readonly StanceR
   for (const [gid, intervals] of byId) {
     const vers = decoded.get(gid)!;
     for (const { start, end, props } of intervals) {
-      const probe = end !== null ? new Date((start.getTime() + end.getTime()) / 2) : start;
-      const picked = versionAsOf(vers, { valid: probe, known: null });
+      const picked = versionAsOf(vers, { valid: start, known: null });
       if (picked === null) return false;
       const wantProps = JSON.parse((props.properties_json as string | null) || "{}");
       if (
