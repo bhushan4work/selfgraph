@@ -11378,11 +11378,12 @@ async def _sync_stance_intervals(
             if latest["props"].get("is_current"):
                 ends = (latest["type"], latest["from_id"], latest["to_id"])
                 retired.append((*ends, {**latest["props"], "is_current": False}))
-        for start, gid, _, src_props, end, next_gid in runs:
+        last_for_gid = {gid: i for i, (_, gid, *_) in enumerate(runs)}
+        for i, (start, gid, _, src_props, end, next_gid) in enumerate(runs):
             latest = latest_by_id[gid]
             ends = (latest["type"], latest["from_id"], latest["to_id"])
             revs[gid] += 1
-            is_last = end is None
+            is_last = end is None and i == last_for_gid[gid]
             if is_last and gid in source_retired:
                 entry = {
                     **src_props,
@@ -11400,9 +11401,9 @@ async def _sync_stance_intervals(
                     "revision": revs[gid],
                     "event_time": to_iso(start),
                     "is_current": is_last,
-                    "invalidated_by": None if is_last else next_gid,
-                    "invalidated_at": None if is_last else to_iso(end),
-                    "invalidated_known_at": None if is_last else stamped,
+                    "invalidated_by": None if end is None else next_gid,
+                    "invalidated_at": None if end is None else to_iso(end),
+                    "invalidated_known_at": None if end is None else stamped,
                     "created_at": stamped,
                 }
             rows.append((*ends, entry))
