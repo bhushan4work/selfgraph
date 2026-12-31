@@ -583,6 +583,8 @@ _UPSERT_NEW_NODES = (
     "SET k.ns = $ns, k.key = key.key, k.eid = key.eid "
     "WITH count(*) AS key_count " + _UPSERT_NODES
 )
+_PRUNE_KEYS = "MATCH (k:K) WHERE k.ns = $ns AND k.eid IN $ids AND NOT (k.pk IN $keep) DELETE k"
+_PRUNE_ALL_KEYS = "MATCH (k:K) WHERE k.ns = $ns AND k.eid IN $ids DELETE k"
 _EDGE_ROWS = (
     "UNWIND $rows AS row WITH row, row.f AS f MATCH (a:N {pk: f}) WITH a, row, row.t AS t MATCH (b:N {pk: t}) "
     "WHERE a.label = $fl AND b.label = $tl "
@@ -651,6 +653,8 @@ _WRITES = (
     _UPSERT_NEW_NODES,
     _MERGE_KEYS,
     _MERGE_TOKENS,
+    _PRUNE_KEYS,
+    _PRUNE_ALL_KEYS,
     _EDGE_ROWS + _MERGE_EDGES + _MERGE_EDGE_KEY,
     _EDGE_ROWS + _CREATE_EDGES + _MERGE_EDGE_KEY,
     _EDGE_ROWS + _CREATE_EDGES,
@@ -1361,17 +1365,9 @@ class KuzuStore(AutoCommitStore):
             ids = [id for id, _ in batch]
             keep = [f"{ns}\x00{key}\x00{id}" for id, props in batch for key in entity_keys(props)]
             if keep:
-                await self._run(
-                    "MATCH (k:K) WHERE k.ns = $ns AND k.eid IN $ids AND NOT (k.pk IN $keep) DELETE k",
-                    {"ns": ns, "ids": ids, "keep": keep},
-                    writes=True,
-                )
+                await self._run(_PRUNE_KEYS, {"ns": ns, "ids": ids, "keep": keep}, writes=True)
             else:
-                await self._run(
-                    "MATCH (k:K) WHERE k.ns = $ns AND k.eid IN $ids DELETE k",
-                    {"ns": ns, "ids": ids},
-                    writes=True,
-                )
+                await self._run(_PRUNE_ALL_KEYS, {"ns": ns, "ids": ids}, writes=True)
 
     async def _merge_keys(self, ns: str, rows: list[tuple[str, dict]]) -> None:
         """Write the key rows of some entities, one per entity and match key, so a rewrite merges in place.
