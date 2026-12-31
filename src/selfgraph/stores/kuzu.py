@@ -313,7 +313,7 @@ def _grouped(writes: list[tuple[str, dict]]) -> list[tuple[str, dict]]:
     run: list[tuple[str, dict]] = []
     merged: dict[str, bool] = {}
     for query, params in writes:
-        alone = query not in _WRITES
+        alone = query not in _WRITES or "rows" not in params
         rows = params["rows"] if not alone and _MERGE_EDGES in query else []
         null = bool(rows) and rows[0]["isc"] is None
         if alone or any(merged.get(row["k"], null) != null for row in rows):
