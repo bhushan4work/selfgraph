@@ -9156,7 +9156,7 @@ async def withdraw_values(
     changed: dict[str, Any] = {}
     by_type: dict[str, list[tuple[str, dict]]] = {}
     restated: dict[str, dict] = {}
-    taken = to_iso(known)
+    taken = to_iso(known) or ""
     for eid, node in (await _nodes_by_id(runner, ns, L_ENTITY, eids)).items():
         old = _stored_json(node, "properties_json", {}, dict)
         history = _stored_json(node, "history_json", [], list)
