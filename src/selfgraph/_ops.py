@@ -10950,6 +10950,14 @@ async def _next_preference(
         and (named is None or aware(named) <= ended)
         and not (settle and await _stands_again(runner, ns, base, undated))
     ):
+        if settle and named is not None and aware(named) < ended and to_iso(named) != to_iso(base.event_time):
+            props.update(
+                is_current=False,
+                invalidated_by=base.invalidated_by,
+                invalidated_at=to_iso(ended),
+                invalidated_known_at=to_iso(created_at),
+            )
+            return base, props
         return base, None
     return base, props
 
@@ -11127,6 +11135,7 @@ async def _write_preference_batch(
     retired: list[tuple[str, str, str, dict]] = []
     rows: list[tuple[str, str, str, dict]] = []
     fresh: dict[str, dict] = {}
+    dated: list[tuple[str, tuple[str, str, str], Preference | None, dict]] = []
     for pid, pref in kept.items():
         edges = versions.get(pid, [])
         base, props = await _next_preference(
@@ -11150,8 +11159,16 @@ async def _write_preference_batch(
         if base is not None and base.is_current:
             retired.append((*ends, {**max(edges, key=_revision)["props"], "is_current": False}))
             rows.append((*ends, props))
+            if settle and props.get("event_time") is not None:
+                dated.append((pid, ends, base, props))
+        elif not props.get("is_current", True):
+            rows.append((*ends, props))
+            if settle and props.get("event_time") is not None:
+                dated.append((pid, ends, base, props))
         else:
             fresh[pid] = props
+            if settle and props.get("event_time") is not None:
+                dated.append((pid, ends, base, props))
     rivals = await _key_rivals(runner, ns, [stored[pid] for pid in fresh] if settle else [])
     for pid, pref in stored.items():
         held = rivals.get(_slot(pref))
@@ -11172,7 +11189,130 @@ async def _write_preference_batch(
         await _precheck_edges(runner, ns, L_PROFILE, L_ENTITY, [*retired, *rows])
         await schedule(runner, ns, [props for *_, props in rows])
         await runner.create_edges(ns, L_PROFILE, L_ENTITY, [*retired, *rows])
+    if dated:
+        await _sync_stance_intervals(runner, ns, dated, stored, created_at)
     return stored
+
+
+def _stance_runs(group: Mapping[str, list[dict]]) -> list[tuple[datetime, str, datetime | None, str | None]]:
+    """Build non-overlapping stance intervals from the dated versions of opposing preferences.
+
+    @param group (Mapping[str, list[dict]]): stored edge versions keyed by preference id.
+    @return (list[tuple[datetime, str, datetime | None, str | None]]): ordered (start, id, end, next_id) runs, or
+        empty when reconciliation is not needed.
+    """
+    if len(group) < 2:
+        return []
+    dated_counts = {
+        gid: len({to_iso(v.event_time) for e in es if (v := _preference_of(e)).event_time is not None})
+        for gid, es in group.items()
+    }
+    if max(dated_counts.values(), default=0) < 2:
+        return []
+    stamped_events = [
+        (ver.created_at, effective_time(ver), ver.revision, gid)
+        for gid, edges in group.items()
+        for edge in edges
+        if (ver := _preference_of(edge)).event_time is not None
+    ]
+    points: dict[datetime, str] = {}
+    for _, at, _, gid in sorted(stamped_events):
+        points[at] = gid
+    if len(points) < 2:
+        return []
+    runs: list[tuple[datetime, str]] = []
+    for at, gid in sorted(points.items(), key=lambda item: item[0]):
+        if not runs or runs[-1][1] != gid:
+            runs.append((at, gid))
+    return [
+        (start, gid, runs[i + 1][0] if i + 1 < len(runs) else None, runs[i + 1][1] if i + 1 < len(runs) else None)
+        for i, (start, gid) in enumerate(runs)
+    ]
+
+
+def _runs_match(
+    group: Mapping[str, list[dict]], runs: list[tuple[datetime, str, datetime | None, str | None]]
+) -> bool:
+    """Report whether stored versions already yield the exact expected stance at every interval.
+
+    @param group (Mapping[str, list[dict]]): stored edge versions keyed by preference id.
+    @param runs (list[tuple[datetime, str, datetime | None, str | None]]): expected runs.
+    @return (bool): True when every interval resolves to its expected preference id.
+    """
+    decoded = {gid: [_preference_of(e) for e in es] for gid, es in group.items()}
+    for start, gid, end, _ in runs:
+        probe = start + (end - start) / 2 if end is not None else start
+        at = AsOf(probe, None)
+        active = [oid for oid, vers in decoded.items() if version_as_of(vers, at) is not None]
+        if active != [gid]:
+            return False
+    return True
+
+
+async def _sync_stance_intervals(
+    runner: GraphPrimitives,
+    ns: str,
+    dated: list[tuple[str, tuple[str, str, str], Preference | None, dict]],
+    stored: dict[str, Preference],
+    created_at: datetime,
+) -> None:
+    """Reconcile stored revisions when dated opposite stances arrive out of chronological order.
+
+    @param runner (GraphPrimitives): graph runner.
+    @param ns (str): namespace.
+    @param dated (list[tuple[str, tuple[str, str, str], Preference | None, dict]]): dated preferences written.
+    @param stored (dict[str, Preference]): stored versions by id, updated in place.
+    @param created_at (datetime): write timestamp.
+    @return (None): nothing.
+    """
+    profiles = _dedup_list(ends[1] for _, ends, _, _ in dated)
+    all_edges = await _edges_into(runner, ns, L_PROFILE, None, "from_in", profiles)
+    by_slot: dict[tuple[str, str, str], dict[str, list[dict]]] = {}
+    for edge in all_edges:
+        if _is_preference_type(edge["type"]):
+            pref = _preference_of(edge)
+            by_slot.setdefault((pref.subject_entity, pref.key, pref.value_entity), {}).setdefault(pref.id, []).append(
+                edge
+            )
+    stamped = to_iso(created_at)
+    retired: list[tuple[str, str, str, dict]] = []
+    rows: list[tuple[str, str, str, dict]] = []
+    for pid in _dedup_list(item[0] for item in dated):
+        pref = stored.get(pid)
+        if pref is None:
+            continue
+        group = by_slot.get((pref.subject_entity, pref.key, pref.value_entity), {})
+        runs = _stance_runs(group)
+        if not runs or _runs_match(group, runs):
+            continue
+        latest_by_id = {gid: max(edges, key=_revision) for gid, edges in group.items()}
+        revs = {gid: _revision(latest) for gid, latest in latest_by_id.items()}
+        for latest in latest_by_id.values():
+            if latest["props"].get("is_current"):
+                ends = (latest["type"], latest["from_id"], latest["to_id"])
+                retired.append((*ends, {**latest["props"], "is_current": False}))
+        for start, gid, end, next_gid in runs:
+            latest = latest_by_id[gid]
+            ends = (latest["type"], latest["from_id"], latest["to_id"])
+            revs[gid] += 1
+            is_last = end is None
+            entry = {
+                **latest["props"],
+                "revision": revs[gid],
+                "event_time": to_iso(start),
+                "is_current": is_last,
+                "invalidated_by": None if is_last else next_gid,
+                "invalidated_at": None if is_last else to_iso(end),
+                "invalidated_known_at": None if is_last else stamped,
+                "created_at": stamped,
+            }
+            rows.append((*ends, entry))
+            if is_last:
+                stored[gid] = _preference_of({"type": ends[0], "from_id": ends[1], "to_id": ends[2], "props": entry})
+    if rows:
+        await _precheck_edges(runner, ns, L_PROFILE, L_ENTITY, [*retired, *rows])
+        await schedule(runner, ns, [props for *_, props in rows])
+        await runner.create_edges(ns, L_PROFILE, L_ENTITY, [*retired, *rows])
 
 
 async def create_preference(
