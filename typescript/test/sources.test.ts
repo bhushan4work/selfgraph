@@ -1633,6 +1633,43 @@ function suite(spec: StoreSpec): void {
       }
     }
   });
+
+  it("keeps a relation dropped by replace_source ended after its source is retired", async () => {
+    const g = open();
+    const facts = { entities: PEOPLE.slice(0, 2), relations: [{ ...WORKS, event_time: "2025-01-01T00:00:00Z" }] };
+    await g.insert.text("Ann works at Acme.", { source_id: "a", facts });
+    await g.insert.text("Ann left.", {
+      source_id: "a",
+      replace_source: true,
+      facts: { entities: PEOPLE.slice(0, 2), relations: [] },
+    });
+    await g.sources.retire("a");
+
+    await g.insert.text("Ann works at Acme.", { source_id: "b", facts });
+
+    expect((await g.relations.list()).items).toEqual([]);
+  });
+
+  it("rejects reinserting a retired dated relation when strict max_count would be exceeded", async () => {
+    const schema: Schema = {
+      entities: [{ name: "Person" }, { name: "Company" }],
+      relations: [{ type: "WORKS_AT", from: { types: ["Person"], max_count: 1 } }],
+    };
+    const g = open({ schema, schema_mode: "strict", contradiction: "warn" });
+    const acme = { entities: PEOPLE.slice(0, 2), relations: [{ ...WORKS, event_time: "2025-01-01T00:00:00Z" }] };
+    const globex = {
+      entities: [PEOPLE[0]!, PEOPLE[2]!],
+      relations: [{ ...WORKS, to_entity: "company:globex", event_time: "2025-02-01T00:00:00Z" }],
+    };
+    await g.insert.text("Ann works at Acme.", { source_id: "a", facts: acme });
+    await g.sources.retire("a");
+    await g.insert.text("Ann works at Globex.", { source_id: "b", facts: globex });
+
+    await expect(g.insert.text("Ann works at Acme again.", { source_id: "a", facts: acme })).rejects.toThrow(
+      ValidationError,
+    );
+    expect((await g.relations.list()).items.map((r) => r.to_entity)).toEqual(["company:globex"]);
+  });
 }
 
 await forEachStore("sources", suite);
