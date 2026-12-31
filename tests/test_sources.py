@@ -2231,7 +2231,7 @@ def test_reinserting_new_text_for_a_retired_source_brings_back_dated_and_undated
 def test_retired_with_source_returns_only_relations_retired_with_source_version():
     g = fresh_graph("sources")
     facts = {"entities": PEOPLE[:2], "relations": [{**WORKS, "event_time": "2025-01-01T00:00:00Z"}]}
-    first = run(g.insert.text("Ann works at Acme.", source_id="note", facts=facts))
+    run(g.insert.text("Ann works at Acme.", source_id="note", facts=facts))
     run(g.sources.retire("note"))
     works = relation_id(**WORKS)
     edge = run(_ops._newest_edge(g.store, g.namespace, works, _ops._is_relation_type))
