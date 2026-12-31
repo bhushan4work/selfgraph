@@ -1060,6 +1060,22 @@ function suite(spec: StoreSpec) {
     const ctx2021 = (await g5.retrieve("what does Core think of Slack", { as_of: "2021-06-01" })).context;
     expect(ctx2021).toContain("Core avoids Slack (chat)");
     expect(ctx2021).not.toContain("Core prefers Slack (chat)");
+
+    const g6 = open();
+    await g6.insert.facts({ entities });
+    const dup: Array<["preference" | "disinterest", number, number]> = [
+      ["disinterest", 2018, 0.5],
+      ["disinterest", 2019, 0.1],
+      ["preference", 2013, 0.5],
+      ["preference", 2014, 0.5],
+    ];
+    for (const [i, [stance, year, strength]] of dup.entries()) {
+      await put(g6, `dup-${i}`, stance, year, { strength });
+    }
+    const listed = (await g6.preferences.list("team:core")).items;
+    expect(listed.map((p) => [p.stance, p.event_time?.getUTCFullYear(), p.strength])).toEqual([
+      ["disinterest", 2019, 0.1],
+    ]);
   });
 
   it.each([1, 2])(

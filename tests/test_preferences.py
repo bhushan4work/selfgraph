@@ -1149,3 +1149,17 @@ def test_stance_reconciliation_preserves_payloads_custom_ids_corrections_and_ret
     _state_stance(g, "disinterest", 2022)
     ctx_2021 = run(g.retrieve("what does Core think of Slack", as_of="2021-06-01")).context
     assert "Core avoids Slack (chat)" in ctx_2021 and "Core prefers Slack (chat)" not in ctx_2021
+
+    g = fresh_graph("prefs")
+    run(g.insert.facts(team))
+    for i, (stance, year, strength) in enumerate(
+        (
+            ("disinterest", 2018, 0.5),
+            ("disinterest", 2019, 0.1),
+            ("preference", 2013, 0.5),
+            ("preference", 2014, 0.5),
+        )
+    ):
+        put(g, f"dup-{i}", stance, year, strength=strength)
+    listed = run(g.preferences.list("team:core")).items
+    assert [(p.stance, p.event_time.year, p.strength) for p in listed] == [("disinterest", 2019, 0.1)]
