@@ -2227,6 +2227,14 @@ def test_reinserting_new_text_for_a_retired_source_brings_back_dated_and_undated
         if dated:
             assert items[0].event_time == datetime(2025, 1, 1, tzinfo=timezone.utc)
 
+    g = fresh_graph("sources")
+    facts = {"entities": PEOPLE[:2], "relations": [{**WORKS, "event_time": "2025-01-01T00:00:00Z"}]}
+    run(g.insert.text("Ann works at Acme.", source_id="a", facts=facts))
+    run(g.insert.text("Ann left.", source_id="a", replace_source=True, facts={"entities": PEOPLE[:2], "relations": []}))
+    run(g.sources.retire("a"))
+    run(g.insert.text("Ann works at Acme.", source_id="b", facts=facts))
+    assert run(g.relations.list()).items == []
+
 
 def test_retired_with_source_returns_only_relations_retired_with_source_version():
     g = fresh_graph("sources")
@@ -2256,18 +2264,6 @@ def test_retired_with_source_returns_only_relations_retired_with_source_version(
     )
     stored["r6"] = {"props": {**edge["props"], "invalidated_by": second.source_version}}
     assert run(_ops._retired_with_source(g.store, g.namespace, stored)) == {works}
-
-
-def test_relation_dropped_by_replace_source_stays_ended_after_source_is_retired():
-    g = fresh_graph("sources")
-    facts = {"entities": PEOPLE[:2], "relations": [{**WORKS, "event_time": "2025-01-01T00:00:00Z"}]}
-    run(g.insert.text("Ann works at Acme.", source_id="a", facts=facts))
-    run(g.insert.text("Ann left.", source_id="a", replace_source=True, facts={"entities": PEOPLE[:2], "relations": []}))
-    run(g.sources.retire("a"))
-
-    run(g.insert.text("Ann works at Acme.", source_id="b", facts=facts))
-
-    assert run(g.relations.list()).items == []
 
 
 def test_reinserting_retired_dated_relation_respects_strict_max_count():

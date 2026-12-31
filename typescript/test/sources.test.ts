@@ -1632,9 +1632,7 @@ function suite(spec: StoreSpec): void {
         expect(items[0]!.event_time).toEqual(new Date("2025-01-01T00:00:00Z"));
       }
     }
-  });
 
-  it("keeps a relation dropped by replace_source ended after its source is retired", async () => {
     const g = open();
     const facts = { entities: PEOPLE.slice(0, 2), relations: [{ ...WORKS, event_time: "2025-01-01T00:00:00Z" }] };
     await g.insert.text("Ann works at Acme.", { source_id: "a", facts });
@@ -1644,9 +1642,7 @@ function suite(spec: StoreSpec): void {
       facts: { entities: PEOPLE.slice(0, 2), relations: [] },
     });
     await g.sources.retire("a");
-
     await g.insert.text("Ann works at Acme.", { source_id: "b", facts });
-
     expect((await g.relations.list()).items).toEqual([]);
   });
 
