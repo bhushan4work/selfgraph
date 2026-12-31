@@ -1350,6 +1350,29 @@ class KuzuStore(AutoCommitStore):
         await self._run(_BACKFILL_EDGE_KEYS, {"sep": "\x00"})
         await self._run("MERGE (e:E {pk:$pk}) SET e.src = $pk", {"pk": _EDGE_KEYS_DONE})
 
+    async def _prune_keys(self, ns: str, rows: list[tuple[str, dict]]) -> None:
+        """Delete stale key rows for entities whose match keys were removed.
+
+        @param ns (str): namespace.
+        @param rows (list[tuple[str, dict]]): (entity id, encoded entity properties) pairs.
+        @return (None): nothing.
+        """
+        for batch in _batches(rows, _SEEK_BATCH):
+            ids = [id for id, _ in batch]
+            keep = [f"{ns}\x00{key}\x00{id}" for id, props in batch for key in entity_keys(props)]
+            if keep:
+                await self._run(
+                    "MATCH (k:K) WHERE k.ns = $ns AND k.eid IN $ids AND NOT (k.pk IN $keep) DELETE k",
+                    {"ns": ns, "ids": ids, "keep": keep},
+                    writes=True,
+                )
+            else:
+                await self._run(
+                    "MATCH (k:K) WHERE k.ns = $ns AND k.eid IN $ids DELETE k",
+                    {"ns": ns, "ids": ids},
+                    writes=True,
+                )
+
     async def _merge_keys(self, ns: str, rows: list[tuple[str, dict]]) -> None:
         """Write the key rows of some entities, one per entity and match key, so a rewrite merges in place.
 
@@ -1364,6 +1387,7 @@ class KuzuStore(AutoCommitStore):
         )
         for _, batch in write_batches(keyed):
             await self._run(_MERGE_KEYS, {"rows": batch, "ns": ns})
+        await self._prune_keys(ns, rows)
 
     async def _drop_keys(self, ns: str, ids: list[str]) -> None:
         """Delete the key rows of deleted entities, so the index only holds stored entities' keys.
@@ -1553,6 +1577,7 @@ class KuzuStore(AutoCommitStore):
         if len(_jv(params).encode("utf-8")) > 64 * 1024:
             return False
         await self._run(_UPSERT_NEW_NODES, params)
+        await self._prune_keys(ns, rows)
         return True
 
     async def create_edges(
