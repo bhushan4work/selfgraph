@@ -9073,6 +9073,45 @@ def _values_left(
     return out
 
 
+def _restored_again(
+    rows: list[dict],
+    active: Callable[[dict], bool],
+    old: Mapping[str, Any],
+    new: Mapping[str, Any],
+    taken: str,
+    restated: dict[str, dict],
+) -> None:
+    """Record when an active evidence row restores a property value after a later one is withdrawn.
+
+    @param rows (list[dict]): the target's evidence rows.
+    @param active (Callable[[dict], bool]): True when a row's source version stays active.
+    @param old (Mapping[str, Any]): the target's previous properties.
+    @param new (Mapping[str, Any]): the target's properties after withdrawal.
+    @param taken (str): ISO timestamp of the withdrawal.
+    @param restated (dict[str, dict]): updated evidence rows by id, modified in place.
+    @return (None): nothing.
+    """
+    changed = {k: v for k, v in new.items() if k not in old or not _json_equal(old[k], v)}
+    if not changed:
+        return
+    for row in rows:
+        if not active(row) or is_hand(row):
+            continue
+        cur = restated.get(row["id"], row)
+        vals = evidence_values(cur)
+        props = vals.get("properties", {})
+        again = dict(vals.get("again", {}))
+        updated = False
+        for key, value in changed.items():
+            if key not in props or not _json_equal(props[key], value):
+                continue
+            if (cur.get("created_at") or "") < taken and (again.get(key) or "") < taken:
+                again[key] = taken
+                updated = True
+        if updated:
+            restated[row["id"]] = {**cur, **_values_props({**vals, "again": again})}
+
+
 async def withdraw_values(
     runner: GraphPrimitives, ns: str, source_id: str, marks: list[tuple[str, dict]], known: datetime
 ) -> tuple[dict[str, Any], list[InsertWarning]]:
@@ -9116,6 +9155,8 @@ async def withdraw_values(
 
     changed: dict[str, Any] = {}
     by_type: dict[str, list[tuple[str, dict]]] = {}
+    restated: dict[str, dict] = {}
+    taken = to_iso(known)
     for eid, node in (await _nodes_by_id(runner, ns, L_ENTITY, eids)).items():
         old = _stored_json(node, "properties_json", {}, dict)
         history = _stored_json(node, "history_json", [], list)
@@ -9123,8 +9164,9 @@ async def withdraw_values(
         sets = list(zip(starts, [*(h["properties"] for h in history), old], strict=True))
         new = _values_left(sets, ended, backing.get(eid, []), versions, active, _hand_sets(history))
         if not _json_equal(new, old):
+            _restored_again(backing.get(eid, []), active, old, new, taken, restated)
             props = {**node, **property_history(node, new, known)}
-            props.update(properties_json=_dumps(new), updated_at=to_iso(known))
+            props.update(properties_json=_dumps(new), updated_at=taken)
             by_type.setdefault(node["type"], []).append((eid, props))
             changed[eid] = decode_entity(props)
     for etype, group in by_type.items():
@@ -9164,9 +9206,12 @@ async def withdraw_values(
             "valid_now": (now_new, was.event_time if stays else at),
             "values": [],
         }
+        _restored_again(backing[rid], active, current.properties, new, taken, restated)
         updates.append((rid, change))
     if updates:
         changed.update((r.id, r) for r in await update_relations(runner, ns, updates, known=known))
+    for batch in _batches([(eid, row) for eid, row in restated.items()]):
+        await runner.upsert_nodes(ns, L_EVIDENCE, batch)
     return changed, warnings
 
 
