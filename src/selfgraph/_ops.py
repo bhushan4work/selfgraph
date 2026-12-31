@@ -9210,7 +9210,7 @@ async def withdraw_values(
         updates.append((rid, change))
     if updates:
         changed.update((r.id, r) for r in await update_relations(runner, ns, updates, known=known))
-    for batch in _batches([(eid, row) for eid, row in restated.items()]):
+    for batch in _batches(list(restated.items())):
         await runner.upsert_nodes(ns, L_EVIDENCE, batch)
     return changed, warnings
 
