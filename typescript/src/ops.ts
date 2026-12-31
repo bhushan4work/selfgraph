@@ -12601,7 +12601,7 @@ async function syncStanceIntervals(
       }
     }
     const lastForGid = new Map<string, number>();
-    runs.forEach(({ gid }, i) => lastForGid.set(gid, i));
+    for (const [i, { gid }] of runs.entries()) lastForGid.set(gid, i);
     for (let i = 0; i < runs.length; i += 1) {
       const { start, gid, props: srcProps, end, nextGid } = runs[i]!;
       const latest = latestById.get(gid)!;
