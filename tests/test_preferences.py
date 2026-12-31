@@ -1095,3 +1095,57 @@ def test_dated_stance_restatement_matches_chronological_order():
             context = run(g.retrieve("what does Core think of Slack", as_of=f"{year}-06-01")).context
             seen.append([w for w in ("prefers", "avoids") if f"Core {w} Slack (chat)" in context])
         assert seen == [["avoids"], ["prefers"], ["avoids"], ["prefers"]], order
+
+
+def test_stance_reconciliation_preserves_payloads_custom_ids_corrections_and_retirements():
+    team = {"entities": [{"type": "Team", "name": "Core"}, {"type": "Tool", "name": "Slack"}]}
+    liked, avoided = (preference_id("team:core", s, "chat", "tool:slack") for s in ("preference", "disinterest"))
+    notes = [("preference", 2021), ("disinterest", 2012), ("disinterest", 2017), ("preference", 2015)]
+
+    def put(g, source_id, stance, year=None, **extra):
+        pref = {"subject_entity": "team:core", "key": "chat", "value_entity": "tool:slack", "stance": stance, **extra}
+        if year is not None:
+            pref["event_time"] = f"{year}-01-01"
+        return run(g.insert.facts({"preferences": [pref]}, source_id=source_id))
+
+    g = fresh_graph("prefs")
+    run(g.insert.facts(team))
+    put(g, "p15", "preference", 2015, strength=0.2)
+    put(g, "p21", "preference", 2021, strength=0.9)
+    put(g, "d12", "disinterest", 2012)
+    put(g, "d17", "disinterest", 2017)
+    assert run(g.preferences.get(liked, as_of="2016-06-01")).strength == 0.2
+    assert run(g.preferences.get(liked, as_of="2022-06-01")).strength == 0.9
+
+    g = fresh_graph("prefs")
+    run(g.insert.facts(team))
+    for pid, years in (("preference:a", (2012, 2017)), ("preference:b", (2015, 2021))):
+        for year in years:
+            put(g, f"{pid}-{year}", "preference", year, id=pid)
+    assert {p.id for p in run(g.preferences.list("team:core")).items} == {"preference:a", "preference:b"}
+
+    g = fresh_graph("prefs")
+    run(g.insert.facts(team))
+    for stance, year in notes:
+        _state_stance(g, stance, year)
+    run(g.sources.retire("note-preference-2015"))
+    run(g.sources.retire("note-preference-2021"))
+    _state_stance(g, "disinterest", 2014)
+    assert run(g.preferences.get(liked)) is None
+
+    g = fresh_graph("prefs")
+    run(g.insert.facts(team))
+    for stance, year in notes:
+        _state_stance(g, stance, year)
+    put(g, "fresh-undated", "disinterest")
+    _state_stance(g, "preference", 2014)
+    assert [p.id for p in run(g.preferences.list("team:core")).items] == [avoided]
+
+    g = fresh_graph("prefs")
+    run(g.insert.facts(team))
+    for stance, year in notes:
+        _state_stance(g, stance, year)
+    run(g.preferences.correct(liked, event_time="2023-01-01"))
+    _state_stance(g, "disinterest", 2022)
+    ctx_2021 = run(g.retrieve("what does Core think of Slack", as_of="2021-06-01")).context
+    assert "Core avoids Slack (chat)" in ctx_2021 and "Core prefers Slack (chat)" not in ctx_2021
