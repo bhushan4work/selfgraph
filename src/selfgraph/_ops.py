@@ -11207,7 +11207,7 @@ def _stance_runs(group: Mapping[str, list[dict]]) -> list[tuple[datetime, str, d
         gid: len({to_iso(v.event_time) for e in es if (v := _preference_of(e)).event_time is not None})
         for gid, es in group.items()
     }
-    if max(dated_counts.values(), default=0) < 2:
+    if min(dated_counts.values()) < 2:
         return []
     stamped_events = [
         (ver.created_at, effective_time(ver), ver.revision, gid)
@@ -11230,9 +11230,7 @@ def _stance_runs(group: Mapping[str, list[dict]]) -> list[tuple[datetime, str, d
     ]
 
 
-def _runs_match(
-    group: Mapping[str, list[dict]], runs: list[tuple[datetime, str, datetime | None, str | None]]
-) -> bool:
+def _runs_match(group: Mapping[str, list[dict]], runs: list[tuple[datetime, str, datetime | None, str | None]]) -> bool:
     """Report whether stored versions already yield the exact expected stance at every interval.
 
     @param group (Mapping[str, list[dict]]): stored edge versions keyed by preference id.

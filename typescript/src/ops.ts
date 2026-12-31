@@ -12404,7 +12404,7 @@ interface StanceRun {
  */
 function stanceRuns(group: ReadonlyMap<string, EdgeRow[]>): StanceRun[] {
   if (group.size < 2) return [];
-  let maxDated = 0;
+  const seenCounts: number[] = [];
   const stampedEvents: Array<[number, Date, number, string]> = [];
   for (const [gid, edges] of group) {
     const seenDates = new Set<string>();
@@ -12414,9 +12414,9 @@ function stanceRuns(group: ReadonlyMap<string, EdgeRow[]>): StanceRun[] {
       seenDates.add(toIso(ver.event_time)!);
       stampedEvents.push([ver.created_at.getTime(), effectiveTime(ver), ver.revision, gid]);
     }
-    if (seenDates.size > maxDated) maxDated = seenDates.size;
+    seenCounts.push(seenDates.size);
   }
-  if (maxDated < 2) return [];
+  if (Math.min(...seenCounts) < 2) return [];
   stampedEvents.sort((a, b) => a[0] - b[0] || a[2] - b[2]);
   const points = new Map<number, [Date, string]>();
   for (const [, at, , gid] of stampedEvents) points.set(at.getTime(), [at, gid]);
@@ -12519,7 +12519,10 @@ async function syncStanceIntervals(
       };
       rows.push([latest.type, latest.from_id, latest.to_id, entry]);
       if (isLast) {
-        stored.set(gid, preferenceOf({ type: latest.type, from_id: latest.from_id, to_id: latest.to_id, props: entry }));
+        stored.set(
+          gid,
+          preferenceOf({ type: latest.type, from_id: latest.from_id, to_id: latest.to_id, props: entry }),
+        );
       }
     }
   }
