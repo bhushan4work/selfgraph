@@ -11282,9 +11282,7 @@ def _runs_match(
     for gid, intervals in by_id.items():
         vers = decoded[gid]
         for start, end, props in intervals:
-            probe = start + (end - start) / 2 if end is not None else start
-            at = AsOf(probe, None)
-            picked = version_as_of(vers, at)
+            picked = version_as_of(vers, AsOf(start, None))
             if picked is None:
                 return False
             want_props = _stored_json(props, "properties_json", {}, dict)
