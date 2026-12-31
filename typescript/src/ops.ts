@@ -12600,20 +12600,23 @@ async function syncStanceIntervals(
         retired.push([latest.type, latest.from_id, latest.to_id, { ...latest.props, is_current: false }]);
       }
     }
-    for (const { start, gid, props: srcProps, end, nextGid } of runs) {
+    const lastForGid = new Map<string, number>();
+    runs.forEach(({ gid }, i) => lastForGid.set(gid, i));
+    for (let i = 0; i < runs.length; i += 1) {
+      const { start, gid, props: srcProps, end, nextGid } = runs[i]!;
       const latest = latestById.get(gid)!;
       const nextRev = (revs.get(gid) ?? 0) + 1;
       revs.set(gid, nextRev);
-      const isLast = end === null;
+      const isLast = end === null && i === lastForGid.get(gid);
       const keepRetired = isLast && sourceRetired.has(gid);
       const entry: Props = {
         ...srcProps,
         revision: nextRev,
         event_time: toIso(start),
         is_current: isLast && !keepRetired,
-        invalidated_by: keepRetired ? latest.props.invalidated_by : isLast ? null : nextGid,
-        invalidated_at: keepRetired ? latest.props.invalidated_at : isLast ? null : toIso(end),
-        invalidated_known_at: keepRetired ? latest.props.invalidated_known_at : isLast ? null : stamped,
+        invalidated_by: keepRetired ? latest.props.invalidated_by : end === null ? null : nextGid,
+        invalidated_at: keepRetired ? latest.props.invalidated_at : end === null ? null : toIso(end),
+        invalidated_known_at: keepRetired ? latest.props.invalidated_known_at : end === null ? null : stamped,
         created_at: stamped,
       };
       rows.push([latest.type, latest.from_id, latest.to_id, entry]);
