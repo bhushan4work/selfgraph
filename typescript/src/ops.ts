@@ -5639,13 +5639,14 @@ export async function requireMaxCount(
     ns,
     keyed.map(({ rid, rel }) => [rid, rel] as const),
   );
+  const retiredWithSourceIds = await retiredWithSource(runner, ns, stored);
   const admitted = new Set<string>();
   for (const { rid, rtype, rel } of keyed) {
     const effective = rel.event_time ?? defaultEventTime ?? createdAt;
     const edge = stored.get(rid);
     if (edge !== undefined && !admitted.has(rid)) {
       const prev = relationOf(edge);
-      if (!prev.is_current && !reasserts(prev, effective)) continue;
+      if (!prev.is_current && !reasserts(prev, effective, retiredWithSourceIds)) continue;
     }
     const rank: Rank = [epochMicros(effective)];
     tracker.admit(rid, rtype, rel.from_entity, rel.to_entity, rank, effective);

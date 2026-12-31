@@ -5315,13 +5315,14 @@ async def require_max_count(
     if tracker is None:
         return
     stored = await _current_relations(runner, ns, [(rid, rel) for rid, _, rel in keyed])
+    retired_with_source = await _retired_with_source(runner, ns, stored)
     admitted: set[str] = set()
     for rid, rtype, rel in keyed:
         effective = aware(rel.event_time or default_event_time or created_at)
         edge = stored.get(rid)
         if edge is not None and rid not in admitted:
             prev = _relation_of(edge)
-            if not prev.is_current and not _reasserts(prev, effective):
+            if not prev.is_current and not _reasserts(prev, effective, retired_with_source):
                 continue
         tracker.admit(rid, rtype, rel.from_entity, rel.to_entity, (effective,))
         admitted.add(rid)
