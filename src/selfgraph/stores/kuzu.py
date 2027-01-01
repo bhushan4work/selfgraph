@@ -1386,7 +1386,7 @@ class KuzuStore(AutoCommitStore):
         """
         old_keys: dict[str, frozenset[str]] = {}
         pending = self._writes()
-        if pending is None or not pending.held:
+        if pending is None:
             return old_keys
         for query, params in pending:
             if (
@@ -1414,7 +1414,7 @@ class KuzuStore(AutoCommitStore):
         old_keys = self._pending_entity_keys(ns, new_keys)
         missing = [id for id in new_keys if id not in old_keys]
         for batch in _batches(missing, _SEEK_BATCH):
-            res = await self._run(
+            res = await self._execute(
                 "UNWIND $pks AS seek MATCH (n:N {pk:seek}) WHERE n.label = $label "
                 "RETURN n.doc AS doc, n.id AS stored_id, n.ns AS stored_ns",
                 {"pks": [_pk(ns, id) for id in batch], "label": L_ENTITY},
