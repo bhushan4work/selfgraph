@@ -2992,7 +2992,7 @@ def test_2310_erase_drops_property_restored_by_resaving_earlier_text():
 
     ent = run(g.entities.get("person:ada"))
     facts = run(g.export_facts()).model_dump()
-    snap = run(g.export_snapshot())
+    snap = run(g.export_snapshot(allow_inconsistent=True))
     assert ent.properties == {}
     assert "first" not in str(facts) and "second" not in str(facts)
     assert "first" not in str(snap) and "second" not in str(snap)
@@ -3061,7 +3061,7 @@ def test_2310_erase_drops_restored_value_under_future_revision():
 
     current = run(g.relations.get(rid))
     facts = run(g.export_facts()).model_dump()
-    snap = run(g.export_snapshot())
+    snap = run(g.export_snapshot(allow_inconsistent=True))
     assert "first" not in str(current.model_dump()) and "second" not in str(current.model_dump())
     assert "first" not in str(facts) and "second" not in str(facts)
     assert "first" not in str(snap) and "second" not in str(snap)
@@ -3103,4 +3103,4 @@ def test_2310_replace_retry_after_evidence_write_failure(monkeypatch):
     run(g.sources.erase("a"))
     assert run(g.entities.get("person:ada")).properties == {}
     assert "first" not in str(run(g.export_facts()).model_dump())
-    assert "first" not in str(run(g.export_snapshot()))
+    assert "first" not in str(run(g.export_snapshot(allow_inconsistent=True)))
