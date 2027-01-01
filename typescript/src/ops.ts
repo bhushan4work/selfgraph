@@ -13206,6 +13206,68 @@ function collapseStanceEvents(ordered: ReadonlyArray<[Date, string, Stance, Prop
 }
 
 /**
+ * Record prior revisions of any id moved back in one opposite-stance batch.
+ *
+ * @param decoded (ReadonlyMap<string, ReadonlyArray<[EdgeRow, Preference]>>): decoded versions keyed by preference id.
+ * @param batchAt (number): epoch microseconds of the batch write.
+ * @param replaced (Set<string>): serialized (id, revision) keys to exclude.
+ */
+function markBatchReplaced(
+  decoded: ReadonlyMap<string, ReadonlyArray<[EdgeRow, Preference]>>,
+  batchAt: number,
+  replaced: Set<string>,
+): void {
+  for (const [gid, pairs] of decoded) {
+    const batchTimes = pairs
+      .filter(([, ver]) => epochMicros(ver.created_at) === batchAt)
+      .map(([, ver]) => epochMicros(effectiveTime(ver)));
+    const priorVers = pairs.filter(([, ver]) => epochMicros(ver.created_at) < batchAt).map(([, ver]) => ver);
+    if (!batchTimes.length || !priorVers.length) continue;
+    const moveTo = Math.min(...batchTimes);
+    const priorTimes = new Set(priorVers.map((ver) => epochMicros(effectiveTime(ver))));
+    const latest = priorVers.reduce((a, b) => (a.revision >= b.revision ? a : b));
+    if (priorTimes.has(moveTo) || moveTo >= epochMicros(effectiveTime(latest))) continue;
+    for (const ver of priorVers) {
+      if (epochMicros(effectiveTime(ver)) > moveTo) {
+        replaced.add(JSON.stringify([gid, ver.revision]));
+      }
+    }
+  }
+}
+
+/**
+ * Find prior preference revisions whose start was moved back by a single-batch opposite-stance insert.
+ *
+ * @param decoded (ReadonlyMap<string, ReadonlyArray<[EdgeRow, Preference]>>): decoded versions keyed by preference id.
+ * @return (Set<string>): serialized (id, revision) keys excluded from stance reconciliation.
+ */
+function replacedByBatchMove(decoded: ReadonlyMap<string, ReadonlyArray<[EdgeRow, Preference]>>): Set<string> {
+  const stancesByBatch = new Map<number, Set<Stance>>();
+  for (const pairs of decoded.values()) {
+    for (const [, ver] of pairs) {
+      const at = epochMicros(ver.created_at);
+      let set = stancesByBatch.get(at);
+      if (set === undefined) {
+        set = new Set();
+        stancesByBatch.set(at, set);
+      }
+      set.add(ver.stance);
+    }
+  }
+  const priorStances = new Set<Stance>();
+  const replaced = new Set<string>();
+  const batches = [...stancesByBatch.keys()].sort((a, b) => a - b);
+  for (const batchAt of batches) {
+    const batchStances = stancesByBatch.get(batchAt)!;
+    if (batchStances.size >= 2 && priorStances.size < 2) {
+      markBatchReplaced(decoded, batchAt, replaced);
+    }
+    for (const stance of batchStances) priorStances.add(stance);
+  }
+  return replaced;
+}
+
+/**
  * Build ordered stance entries from opposing preferences, preserving payloads and skipping corrected starts.
  *
  * @param group (ReadonlyMap<string, EdgeRow[]>): stored edge versions keyed by preference id.
@@ -13222,10 +13284,12 @@ function stanceRuns(group: ReadonlyMap<string, EdgeRow[]>): StanceRun[] {
     for (const [, ver] of pairs) stances.add(ver.stance);
   }
   if (stances.size < 2) return [];
+  const replaced = replacedByBatchMove(decoded);
   const stampedEvents: Array<[number, Date, number, string, Stance, Props]> = [];
   for (const [gid, pairs] of decoded) {
     const vers = pairs.map(([, ver]) => ver);
     for (const [edge, ver] of pairs) {
+      if (replaced.has(JSON.stringify([gid, ver.revision]))) continue;
       if (ver.event_time !== null && correctedAway(ver.event_time, vers)) continue;
       stampedEvents.push([ver.created_at.getTime(), effectiveTime(ver), ver.revision, gid, ver.stance, edge.props]);
     }
@@ -13361,8 +13425,8 @@ async function syncStanceIntervals(
     for (const edges of group.values()) {
       for (const edge of edges) {
         const ver = preferenceOf(edge);
-        if (ver.created_at.getTime() === createdAt.getTime()) batchStances.add(ver.stance);
-        else if (ver.created_at.getTime() < createdAt.getTime()) priorStances.add(ver.stance);
+        if (epochMicros(ver.created_at) === epochMicros(createdAt)) batchStances.add(ver.stance);
+        else if (epochMicros(ver.created_at) < epochMicros(createdAt)) priorStances.add(ver.stance);
       }
     }
     if (batchStances.size >= 2 && priorStances.size < 2) continue;
