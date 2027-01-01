@@ -214,6 +214,33 @@ class Writes extends Array<readonly [string, Record<string, unknown>]> {
 }
 
 /**
+ * Omit key deletions whose primary key is merged again later in the same write group.
+ *
+ * @param writes (Array<[string, Row]>): queued statements in execution order.
+ * @return (Array<[string, Row]>): statements with superseded key deletions removed.
+ */
+function dropReaddedDeletes(writes: Array<[string, Row]>): Array<[string, Row]> {
+  const seen = new Set<unknown>();
+  const out: Array<[string, Row]> = [];
+  for (let i = writes.length - 1; i >= 0; i -= 1) {
+    const [query, params] = writes[i]!;
+    if (query === DELETE_KEYS) {
+      const rows = (params.rows as Row[]).filter((row) => !seen.has(row.pk));
+      if (rows.length) out.push([query, { ...params, rows }]);
+      continue;
+    }
+    if (query === MERGE_KEYS) {
+      for (const row of params.rows as Row[]) seen.add(row.pk);
+    } else if (query === UPSERT_NEW_NODES) {
+      for (const row of params.keys as Row[]) seen.add(row.pk);
+    }
+    out.push([query, params]);
+  }
+  out.reverse();
+  return out;
+}
+
+/**
  * Join the held statements between two that must keep their place: a deletion, an update, or one written alone, and a merge of an edge that an earlier merge wrote with is_current null where this one has a value, or the reverse.
  *
  * @param writes (Array<[string, Row]>): the statements and their parameters, in order.
@@ -224,7 +251,7 @@ function grouped(writes: ReadonlyArray<readonly [string, Row]>): Array<[string, 
   let run: Array<[string, Row]> = [];
   let merged = new Map<unknown, boolean>();
   for (const [query, params] of writes) {
-    const alone = !WRITES.has(query) || !("rows" in params);
+    const alone = !WRITES.has(query);
     const rows = !alone && query.includes(MERGE_EDGES) ? (params.rows as Row[]) : [];
     const isNull = rows[0]?.isc == null;
     if (alone || rows.some((row) => (merged.get(row.k) ?? isNull) !== isNull)) {
@@ -246,7 +273,8 @@ function grouped(writes: ReadonlyArray<readonly [string, Row]>): Array<[string, 
  * @param writes (Array<[string, Record<string, unknown>]>): the statements and their parameters, in order.
  * @return (Array<[string, Record<string, unknown>]>): fewer statements that leave the same graph, except for an edge joined keeps.
  */
-function joined(writes: Array<[string, Row]>): Array<[string, Row]> {
+function joined(raw: Array<[string, Row]>): Array<[string, Row]> {
+  const writes = raw.some(([query]) => query === DELETE_KEYS) ? dropReaddedDeletes(raw) : raw;
   const groups = new Map<string, [string, Row, Row[]]>();
   for (const [given, { rows: list, ...shared }] of writes) {
     let query = given;
@@ -271,8 +299,8 @@ function joined(writes: Array<[string, Row]>): Array<[string, Row]> {
   const ranked: Array<[number, string, Row]> = [];
   for (const [query, shared, all] of groups.values()) {
     const node = "pk" in all[0]!;
-    const rank = node ? 0 : query.includes(MERGE_EDGES) ? 2 : 1;
-    const rows = node ? [...new Map(all.map((row) => [row.pk, row])).values()] : all;
+    const rank = query === DELETE_KEYS ? 3 : node ? 0 : query.includes(MERGE_EDGES) ? 2 : 1;
+    const rows = rank === 0 || rank === 3 ? [...new Map(all.map((row) => [row.pk, row])).values()] : all;
     for (const batch of batches(rows, HELD.rows)) ranked.push([rank, query, { ...shared, rows: batch }]);
   }
   return ranked.sort((a, b) => a[0] - b[0]).map(([, query, params]) => [query, params]);
@@ -659,7 +687,7 @@ const MERGE_EDGES =
 const CREATE_EDGES =
   "CREATE (a)-[r:R {sid: CAST(row.sid AS STRING), ns: $ns, etype: row.et, is_current: CAST(row.isc AS BOOL), " +
   "revision: CAST(row.rev AS INT64), doc: row.doc}]->(b)";
-const DELETE_KEYS = "MATCH (k:K) WHERE k.pk IN $pks DELETE k";
+const DELETE_KEYS = "UNWIND $rows AS row MATCH (k:K {pk: row.pk}) DELETE k";
 const WRITES = new Set([
   UPSERT_NODES,
   UPSERT_NEW_NODES,
@@ -1401,7 +1429,7 @@ export class KuzuStore extends AutoCommitStore implements GraphStore {
    */
   private async deleteKeys(stale: readonly string[]): Promise<void> {
     for (const batch of batches(stale, SEEK_BATCH)) {
-      await this._run(DELETE_KEYS, { pks: batch }, { writes: true });
+      await this._run(DELETE_KEYS, { rows: batch.map((k) => ({ pk: k })) }, { writes: true });
     }
   }
 
