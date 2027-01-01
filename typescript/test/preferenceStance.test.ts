@@ -1151,15 +1151,8 @@ function suite(spec: StoreSpec) {
       }
       expect(await load(shuffled, false)).toEqual(await load(notes, false));
     }
-  });
 
-  it("ignores replaced undated versions and keeps the latest same-stance date current", async () => {
-    const entities = [
-      { type: "Team", name: "Core" },
-      { type: "Tool", name: "Slack" },
-    ];
     const pref = { subject_entity: "team:core", key: "chat", value_entity: "tool:slack" };
-
     const g1 = open();
     await g1.insert.facts({ entities });
     await g1.insert.facts({ preferences: [{ ...pref, stance: "preference" }] });
