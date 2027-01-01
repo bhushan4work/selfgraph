@@ -13222,17 +13222,14 @@ function stanceRuns(group: ReadonlyMap<string, EdgeRow[]>): StanceRun[] {
     for (const [, ver] of pairs) stances.add(ver.stance);
   }
   if (stances.size < 2) return [];
-  const datedByStance = new Map<Stance, Set<string>>([...stances].map((s) => [s, new Set()]));
   const stampedEvents: Array<[number, Date, number, string, Stance, Props]> = [];
   for (const [gid, pairs] of decoded) {
     const vers = pairs.map(([, ver]) => ver);
     for (const [edge, ver] of pairs) {
       if (ver.event_time !== null && correctedAway(ver.event_time, vers)) continue;
-      if (ver.event_time !== null) datedByStance.get(ver.stance)!.add(toIso(ver.event_time) ?? "");
       stampedEvents.push([ver.created_at.getTime(), effectiveTime(ver), ver.revision, gid, ver.stance, edge.props]);
     }
   }
-  if (Math.min(...[...datedByStance.values()].map((s) => s.size)) < 2) return [];
   stampedEvents.sort((a, b) => a[0] - b[0] || a[2] - b[2]);
   const points = new Map<string, [Date, string, Stance, Props]>();
   for (const [, at, , gid, stance, props] of stampedEvents) {
@@ -13359,6 +13356,16 @@ async function syncStanceIntervals(
   for (const [slotKey] of slotMap) {
     const group = bySlot.get(slotKey);
     if (group === undefined) continue;
+    const batchStances = new Set<Stance>();
+    const priorStances = new Set<Stance>();
+    for (const edges of group.values()) {
+      for (const edge of edges) {
+        const ver = preferenceOf(edge);
+        if (ver.created_at.getTime() === createdAt.getTime()) batchStances.add(ver.stance);
+        else if (ver.created_at.getTime() < createdAt.getTime()) priorStances.add(ver.stance);
+      }
+    }
+    if (batchStances.size >= 2 && priorStances.size < 2) continue;
     const runs = stanceRuns(group);
     if (!runs.length || runsMatch(group, runs)) continue;
     const latestById = new Map<string, EdgeRow>();
