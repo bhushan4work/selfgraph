@@ -9868,17 +9868,14 @@ function valuesLeft(
 }
 
 /**
- * Take the property values only the source versions being replaced stated off the entities and current relations they
- * back (see valuesLeft). An entity keeps its earlier properties in its history, and a relation gets a new revision that
- * starts when the version was replaced. When its current version takes effect later, the version valid now loses the values
- * too while something still states it, and the later one keeps its start. A certified relation keeps its values, with a warning.
+ * Record when an active evidence row restores a property value after a later one is withdrawn.
  *
- * @param runner (Runner): the graph runner.
- * @param ns (string): the namespace.
- * @param sourceId (string): the source id.
- * @param marks (readonly NodeRow[]): the version marks replaceSource returned, not written yet.
- * @param known (Date): the timestamp of the write.
- * @return ([Map<string, Entity>, Map<string, Relation>, InsertWarning[]]): the changed entities and relations by id, and a warning per certified relation.
+ * @param rows (readonly Props[]): the target's evidence rows.
+ * @param active ((row: Props) => boolean): true when a row's source version stays active.
+ * @param old (JsonObject): the target's previous properties.
+ * @param fresh (JsonObject): the target's properties after withdrawal.
+ * @param taken (string): ISO timestamp of the withdrawal.
+ * @param restated (Map<string, Props>): updated evidence rows by id, modified in place.
  */
 function restoredAgain(
   rows: readonly Props[],
@@ -9909,6 +9906,19 @@ function restoredAgain(
   }
 }
 
+/**
+ * Take the property values only the source versions being replaced stated off the entities and current relations they
+ * back (see valuesLeft). An entity keeps its earlier properties in its history, and a relation gets a new revision that
+ * starts when the version was replaced. When its current version takes effect later, the version valid now loses the values
+ * too while something still states it, and the later one keeps its start. A certified relation keeps its values, with a warning.
+ *
+ * @param runner (Runner): the graph runner.
+ * @param ns (string): the namespace.
+ * @param sourceId (string): the source id.
+ * @param marks (readonly NodeRow[]): the version marks replaceSource returned, not written yet.
+ * @param known (Date): the timestamp of the write.
+ * @return ([Map<string, Entity>, Map<string, Relation>, InsertWarning[]]): the changed entities and relations by id, and a warning per certified relation.
+ */
 export async function withdrawValues(
   runner: Runner,
   ns: string,
