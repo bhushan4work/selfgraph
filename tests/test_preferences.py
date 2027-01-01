@@ -1230,3 +1230,7 @@ def test_2355_later_insert_does_not_revive_batch_moved_preference_start():
     assert run(g.preferences.get(liked, as_of="2012-06-01")) is not None
     assert run(g.preferences.get(liked, as_of="2016-06-01")) is None
     assert run(g.preferences.get(avoided, as_of="2016-06-01")) is not None
+
+    run(g.insert.facts({"preferences": [{**pref, "stance": "disinterest", "event_time": "2016-01-01"}]}))
+    assert run(g.preferences.get(liked, as_of="2015-06-01")) is None
+    assert run(g.preferences.get(avoided, as_of="2015-06-01")) is not None
