@@ -2258,10 +2258,10 @@ function suite(spec: StoreSpec): void {
     const ent = await g.entities.get("person:ada");
     expect(ent?.aliases).not.toContain("Ada L.");
     expect((await g.entities.list({ name: "Ada L." })).items).toEqual([]);
-    const res = await g.runCypher(
-      "MATCH (k:K) WHERE k.ns = $ns AND k.eid = $eid RETURN k.pk AS pk, k.key AS key",
-      { ns: g.namespace, eid: "person:ada" } as never,
-    );
+    const res = await g.runCypher("MATCH (k:K) WHERE k.ns = $ns AND k.eid = $eid RETURN k.pk AS pk, k.key AS key", {
+      ns: g.namespace,
+      eid: "person:ada",
+    } as never);
     expect(res.rows.every((r) => !String(r.key).toLowerCase().includes("ada l"))).toBe(true);
   });
 }
