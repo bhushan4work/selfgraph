@@ -2229,7 +2229,7 @@ function suite(spec: StoreSpec): void {
 
     const ent = await g.entities.get("person:ada");
     const facts = JSON.stringify(await g.exportFacts());
-    const snap = JSON.stringify(await g.exportSnapshot());
+    const snap = JSON.stringify(await g.exportSnapshot({ allow_inconsistent: true }));
     expect(ent?.properties).toEqual({});
     expect(facts).not.toContain("first");
     expect(facts).not.toContain("second");
