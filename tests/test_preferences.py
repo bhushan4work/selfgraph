@@ -1199,7 +1199,31 @@ def test_2355_single_date_opposite_stance_matches_chronological_order():
         notes = [(rng.choice(("preference", "disinterest")), y) for y in years]
         shuffled = notes[:]
         rng.shuffle(shuffled)
+        if len({s for s, _ in notes}) == 2:
+            assert load(shuffled, with_year=True)[0] == load(notes, with_year=True)[0], (trial, notes, shuffled)
         assert load(shuffled, with_year=False) == load(notes, with_year=False), (trial, notes, shuffled)
+
+
+def test_2355_undated_replaced_version_and_current_date_stay_consistent():
+    entities = [{"type": "Team", "name": "Core"}, {"type": "Tool", "name": "Slack"}]
+    pref = {"subject_entity": "team:core", "key": "chat", "value_entity": "tool:slack"}
+
+    g = fresh_graph("prefs")
+    run(g.insert.facts({"entities": entities}))
+    run(g.insert.facts({"preferences": [{**pref, "stance": "preference"}]}))
+    run(g.insert.facts({"preferences": [{**pref, "stance": "preference", "event_time": "2012-01-01"}]}))
+    run(g.insert.facts({"preferences": [{**pref, "stance": "disinterest", "event_time": "2014-01-01"}]}))
+    assert [(p.stance, p.event_time.year) for p in run(g.preferences.list("team:core")).items] == [("disinterest", 2014)]
+
+    for notes, expected in (
+        ([("preference", 2011), ("preference", 2017), ("disinterest", 2010)], [("preference", 2017)]),
+        ([("disinterest", 2011), ("disinterest", 2014), ("preference", 2010)], [("disinterest", 2014)]),
+    ):
+        g = fresh_graph("prefs")
+        run(g.insert.facts({"entities": entities}))
+        for stance, year in notes:
+            run(g.insert.facts({"preferences": [{**pref, "stance": stance, "event_time": f"{year}-01-01"}]}))
+        assert [(p.stance, p.event_time.year) for p in run(g.preferences.list("team:core")).items] == expected, notes
 
 
 def test_2355_later_insert_does_not_revive_batch_moved_preference_start():

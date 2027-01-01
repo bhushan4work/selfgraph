@@ -1113,7 +1113,8 @@ function suite(spec: StoreSpec) {
       ["preference", 2011],
       ["disinterest", 2012],
     ];
-    const expectedRepro = await load([...repro].sort((a, b) => a[1] - b[1]), true);
+    const sortedRepro = [...repro].sort((a, b) => a[1] - b[1]);
+    const expectedRepro = await load(sortedRepro, true);
     expect(expectedRepro.current).toEqual([["preference", 2013]]);
     const perms = (items: typeof repro): Array<typeof repro> =>
       items.length <= 1
@@ -1145,7 +1146,54 @@ function suite(spec: StoreSpec) {
         const j = Math.floor(rand() * (i + 1));
         [shuffled[i], shuffled[j]] = [shuffled[j]!, shuffled[i]!];
       }
+      if (new Set(notes.map(([s]) => s)).size === 2) {
+        expect((await load(shuffled, true)).current).toEqual((await load(notes, true)).current);
+      }
       expect(await load(shuffled, false)).toEqual(await load(notes, false));
+    }
+  });
+
+  it("ignores replaced undated versions and keeps the latest same-stance date current", async () => {
+    const entities = [
+      { type: "Team", name: "Core" },
+      { type: "Tool", name: "Slack" },
+    ];
+    const pref = { subject_entity: "team:core", key: "chat", value_entity: "tool:slack" };
+
+    const g1 = open();
+    await g1.insert.facts({ entities });
+    await g1.insert.facts({ preferences: [{ ...pref, stance: "preference" }] });
+    await g1.insert.facts({ preferences: [{ ...pref, stance: "preference", event_time: "2012-01-01" }] });
+    await g1.insert.facts({ preferences: [{ ...pref, stance: "disinterest", event_time: "2014-01-01" }] });
+    const c1 = (await g1.preferences.list("team:core")).items;
+    expect(c1.map((p) => [p.stance, p.event_time?.getUTCFullYear()])).toEqual([["disinterest", 2014]]);
+
+    const cases: Array<[Array<["preference" | "disinterest", number]>, Array<[string, number]>]> = [
+      [
+        [
+          ["preference", 2011],
+          ["preference", 2017],
+          ["disinterest", 2010],
+        ],
+        [["preference", 2017]],
+      ],
+      [
+        [
+          ["disinterest", 2011],
+          ["disinterest", 2014],
+          ["preference", 2010],
+        ],
+        [["disinterest", 2014]],
+      ],
+    ];
+    for (const [notes, expected] of cases) {
+      const g = open();
+      await g.insert.facts({ entities });
+      for (const [stance, year] of notes) {
+        await g.insert.facts({ preferences: [{ ...pref, stance, event_time: `${year}-01-01` }] });
+      }
+      const current = (await g.preferences.list("team:core")).items;
+      expect(current.map((p) => [p.stance, p.event_time?.getUTCFullYear()])).toEqual(expected);
     }
   });
 
