@@ -9888,7 +9888,7 @@ function restoredAgain(
   taken: string,
   restated: Map<string, Props>,
 ): void {
-  const changed = Object.entries(fresh).filter(([k, v]) => !Object.hasOwn(old, k) || !deepEqual(old[k], v));
+  const changed = Object.entries(fresh).filter(([k, v]) => Object.hasOwn(old, k) && !deepEqual(old[k], v));
   if (!changed.length) return;
   for (const row of rows) {
     if (!active(row) || isHand(row)) continue;

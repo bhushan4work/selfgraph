@@ -9091,7 +9091,7 @@ def _restored_again(
     @param restated (dict[str, dict]): updated evidence rows by id, modified in place.
     @return (None): nothing.
     """
-    changed = {k: v for k, v in new.items() if k not in old or not _json_equal(old[k], v)}
+    changed = {k: v for k, v in new.items() if k in old and not _json_equal(old[k], v)}
     if not changed:
         return
     for row in rows:
