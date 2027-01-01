@@ -11837,6 +11837,38 @@ def _collapse_stance_events(
     return result
 
 
+def _replaced_by_batch_move(decoded: Mapping[str, list[tuple[dict, Preference]]]) -> set[tuple[str, int]]:
+    """Find prior preference revisions whose start was moved back by a single-batch opposite-stance insert.
+
+    @param decoded (Mapping[str, list[tuple[dict, Preference]]]): decoded edge versions keyed by preference id.
+    @return (set[tuple[str, int]]): (id, revision) pairs excluded from stance reconciliation.
+    """
+    stances_by_batch: dict[datetime, set[str]] = {}
+    for pairs in decoded.values():
+        for _, ver in pairs:
+            stances_by_batch.setdefault(ver.created_at, set()).add(ver.stance)
+    prior_stances: set[str] = set()
+    replaced: set[tuple[str, int]] = set()
+    for batch_at in sorted(stances_by_batch):
+        batch_stances = stances_by_batch[batch_at]
+        if len(batch_stances) >= 2 and len(prior_stances) < 2:
+            for gid, pairs in decoded.items():
+                batch_times = [effective_time(ver) for _, ver in pairs if ver.created_at == batch_at]
+                prior_vers = [ver for _, ver in pairs if ver.created_at < batch_at]
+                if not batch_times or not prior_vers:
+                    continue
+                move_to = min(batch_times)
+                if move_to in {effective_time(ver) for ver in prior_vers}:
+                    continue
+                if move_to >= effective_time(max(prior_vers, key=lambda ver: ver.revision)):
+                    continue
+                for ver in prior_vers:
+                    if effective_time(ver) > move_to:
+                        replaced.add((gid, ver.revision))
+        prior_stances.update(batch_stances)
+    return replaced
+
+
 def _stance_runs(
     group: Mapping[str, list[dict]],
 ) -> list[tuple[datetime, str, str, dict, datetime | None, str | None]]:
@@ -11850,10 +11882,13 @@ def _stance_runs(
     stances = {ver.stance for pairs in decoded.values() for _, ver in pairs}
     if len(stances) < 2:
         return []
+    replaced = _replaced_by_batch_move(decoded)
     stamped_events: list[tuple[datetime, datetime, int, str, str, dict]] = []
     for gid, pairs in decoded.items():
         vers = [ver for _, ver in pairs]
         for edge, ver in pairs:
+            if (gid, ver.revision) in replaced:
+                continue
             if ver.event_time is not None and _corrected_away(ver.event_time, vers):
                 continue
             stamped_events.append((ver.created_at, effective_time(ver), ver.revision, gid, ver.stance, edge["props"]))
