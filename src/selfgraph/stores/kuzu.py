@@ -583,8 +583,7 @@ _UPSERT_NEW_NODES = (
     "SET k.ns = $ns, k.key = key.key, k.eid = key.eid "
     "WITH count(*) AS key_count " + _UPSERT_NODES
 )
-_PRUNE_KEYS = "MATCH (k:K) WHERE k.ns = $ns AND k.eid IN $ids AND NOT (k.pk IN $keep) DELETE k"
-_PRUNE_ALL_KEYS = "MATCH (k:K) WHERE k.ns = $ns AND k.eid IN $ids DELETE k"
+_DELETE_KEYS = "MATCH (k:K) WHERE k.pk IN $pks DELETE k"
 _EDGE_ROWS = (
     "UNWIND $rows AS row WITH row, row.f AS f MATCH (a:N {pk: f}) WITH a, row, row.t AS t MATCH (b:N {pk: t}) "
     "WHERE a.label = $fl AND b.label = $tl "
@@ -653,8 +652,7 @@ _WRITES = (
     _UPSERT_NEW_NODES,
     _MERGE_KEYS,
     _MERGE_TOKENS,
-    _PRUNE_KEYS,
-    _PRUNE_ALL_KEYS,
+    _DELETE_KEYS,
     _EDGE_ROWS + _MERGE_EDGES + _MERGE_EDGE_KEY,
     _EDGE_ROWS + _CREATE_EDGES + _MERGE_EDGE_KEY,
     _EDGE_ROWS + _CREATE_EDGES,
@@ -1354,20 +1352,65 @@ class KuzuStore(AutoCommitStore):
         await self._run(_BACKFILL_EDGE_KEYS, {"sep": "\x00"})
         await self._run("MERGE (e:E {pk:$pk}) SET e.src = $pk", {"pk": _EDGE_KEYS_DONE})
 
-    async def _prune_keys(self, ns: str, rows: list[tuple[str, dict]]) -> None:
-        """Delete stale key rows for entities whose match keys were removed.
+    def _pending_entity_keys(self, ns: str, wanted: Mapping[str, frozenset[str]]) -> dict[str, frozenset[str]]:
+        """Read the latest entity keys already queued in a held write group.
+
+        @param ns (str): namespace.
+        @param wanted (Mapping[str, frozenset[str]]): entity ids being updated.
+        @return (dict[str, frozenset[str]]): queued match keys by entity id.
+        """
+        old_keys: dict[str, frozenset[str]] = {}
+        pending = self._writes()
+        if pending is None or not pending.held:
+            return old_keys
+        for query, params in pending:
+            if (
+                query not in (_UPSERT_NODES, _UPSERT_NEW_NODES)
+                or params.get("label") != L_ENTITY
+                or params.get("ns") != ns
+            ):
+                continue
+            for row in params.get("rows", ()):
+                eid = row["id"]
+                if eid in wanted:
+                    old_keys[eid] = entity_keys(json.loads(row["doc"]))
+        return old_keys
+
+    async def _stale_key_pks(self, ns: str, rows: list[tuple[str, dict]]) -> list[str]:
+        """Return primary keys of K rows dropped by updating these entities.
 
         @param ns (str): namespace.
         @param rows (list[tuple[str, dict]]): (entity id, encoded entity properties) pairs.
+        @return (list[str]): the removed K primary keys.
+        """
+        if not rows:
+            return []
+        new_keys = {id: entity_keys(props) for id, props in rows}
+        old_keys = self._pending_entity_keys(ns, new_keys)
+        missing = [id for id in new_keys if id not in old_keys]
+        for batch in _batches(missing, _SEEK_BATCH):
+            res = await self._run(
+                "UNWIND $pks AS seek MATCH (n:N {pk:seek}) WHERE n.label = $label "
+                "RETURN n.doc AS doc, n.id AS stored_id, n.ns AS stored_ns",
+                {"pks": [_pk(ns, id) for id in batch], "label": L_ENTITY},
+            )
+            for old in docs(res.rows):
+                old_keys[old["id"]] = entity_keys(old)
+        return [
+            f"{ns}\x00{key}\x00{eid}"
+            for eid, fresh in new_keys.items()
+            if eid in old_keys
+            for key in sorted(old_keys[eid] - fresh)
+        ]
+
+    async def _delete_keys(self, stale: list[str]) -> None:
+        """Delete removed K rows by primary key.
+
+        @param stale (list[str]): primary keys of K rows to delete.
         @return (None): nothing.
         """
-        for batch in _batches(rows, _SEEK_BATCH):
-            ids = [id for id, _ in batch]
-            keep = [f"{ns}\x00{key}\x00{id}" for id, props in batch for key in entity_keys(props)]
-            if keep:
-                await self._run(_PRUNE_KEYS, {"ns": ns, "ids": ids, "keep": keep}, writes=True)
-            else:
-                await self._run(_PRUNE_ALL_KEYS, {"ns": ns, "ids": ids}, writes=True)
+        for batch in _batches(stale, _SEEK_BATCH):
+            await self._run(_DELETE_KEYS, {"pks": batch}, writes=True)
 
     async def _merge_keys(self, ns: str, rows: list[tuple[str, dict]]) -> None:
         """Write the key rows of some entities, one per entity and match key, so a rewrite merges in place.
@@ -1383,7 +1426,6 @@ class KuzuStore(AutoCommitStore):
         )
         for _, batch in write_batches(keyed):
             await self._run(_MERGE_KEYS, {"rows": batch, "ns": ns})
-        await self._prune_keys(ns, rows)
 
     async def _drop_keys(self, ns: str, ids: list[str]) -> None:
         """Delete the key rows of deleted entities, so the index only holds stored entities' keys.
@@ -1537,14 +1579,17 @@ class KuzuStore(AutoCommitStore):
             tokens = [{"pk": _pk(ns, id), "id": id, "token": props["token"]} for id, props in rows]
             await self._run(_MERGE_TOKENS, {"rows": tokens, "ns": ns, "label": label})
             return
+        stale = await self._stale_key_pks(ns, rows) if label == L_ENTITY else []
         writes = self._writes()
         held = writes is not None and writes.held
         if not held and await self._upsert_bounded_entities(ns, label, rows):
+            await self._delete_keys(stale)
             return
         if label == L_ENTITY:
             await self._merge_keys(ns, rows)
         for _, batch in write_batches((None, {"pk": _pk(ns, id), "id": id, "doc": _jv(props)}) for id, props in rows):
             await self._run(_UPSERT_NODES, {"rows": batch, "ns": ns, "label": label})
+        await self._delete_keys(stale)
 
     async def _upsert_bounded_entities(self, ns: str, label: str, rows: list[tuple[str, dict]]) -> bool:
         """Merge eligible entities and their keys atomically.
@@ -1573,7 +1618,6 @@ class KuzuStore(AutoCommitStore):
         if len(_jv(params).encode("utf-8")) > 64 * 1024:
             return False
         await self._run(_UPSERT_NEW_NODES, params)
-        await self._prune_keys(ns, rows)
         return True
 
     async def create_edges(
