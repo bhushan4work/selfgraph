@@ -224,7 +224,7 @@ function grouped(writes: ReadonlyArray<readonly [string, Row]>): Array<[string, 
   let run: Array<[string, Row]> = [];
   let merged = new Map<unknown, boolean>();
   for (const [query, params] of writes) {
-    const alone = !WRITES.has(query);
+    const alone = !WRITES.has(query) || !("rows" in params);
     const rows = !alone && query.includes(MERGE_EDGES) ? (params.rows as Row[]) : [];
     const isNull = rows[0]?.isc == null;
     if (alone || rows.some((row) => (merged.get(row.k) ?? isNull) !== isNull)) {
@@ -659,11 +659,13 @@ const MERGE_EDGES =
 const CREATE_EDGES =
   "CREATE (a)-[r:R {sid: CAST(row.sid AS STRING), ns: $ns, etype: row.et, is_current: CAST(row.isc AS BOOL), " +
   "revision: CAST(row.rev AS INT64), doc: row.doc}]->(b)";
+const DELETE_KEYS = "MATCH (k:K) WHERE k.pk IN $pks DELETE k";
 const WRITES = new Set([
   UPSERT_NODES,
   UPSERT_NEW_NODES,
   MERGE_KEYS,
   MERGE_TOKENS,
+  DELETE_KEYS,
   EDGE_ROWS + MERGE_EDGES + MERGE_EDGE_KEY,
   EDGE_ROWS + CREATE_EDGES + MERGE_EDGE_KEY,
   EDGE_ROWS + CREATE_EDGES,
@@ -1339,6 +1341,71 @@ export class KuzuStore extends AutoCommitStore implements GraphStore {
   }
 
   /**
+   * Read the latest entity keys already queued in a held write group.
+   *
+   * @param ns (string): namespace.
+   * @param wanted (ReadonlyMap<string, ReadonlySet<string>>): entity ids being updated.
+   * @return (Map<string, Set<string>>): queued match keys by entity id.
+   */
+  private pendingEntityKeys(ns: string, wanted: ReadonlyMap<string, ReadonlySet<string>>): Map<string, Set<string>> {
+    const oldKeys = new Map<string, Set<string>>();
+    const pending = this.pendingWrites.getStore();
+    if (!pending?.held) return oldKeys;
+    for (const [query, params] of pending) {
+      if ((query !== UPSERT_NODES && query !== UPSERT_NEW_NODES) || params.label !== L_ENTITY || params.ns !== ns) {
+        continue;
+      }
+      for (const row of (params.rows as Row[] | undefined) ?? []) {
+        const eid = row.id as string;
+        if (wanted.has(eid)) oldKeys.set(eid, entityKeys(JSON.parse(row.doc as string) as Props));
+      }
+    }
+    return oldKeys;
+  }
+
+  /**
+   * Return primary keys of K rows dropped by updating these entities.
+   *
+   * @param ns (string): namespace.
+   * @param rows (readonly NodeRow[]): [entity id, encoded entity properties] pairs.
+   * @return (Promise<string[]>): the removed K primary keys.
+   */
+  private async staleKeyPks(ns: string, rows: readonly NodeRow[]): Promise<string[]> {
+    if (!rows.length) return [];
+    const newKeys = new Map(rows.map(([id, props]) => [id, entityKeys(props)] as const));
+    const oldKeys = this.pendingEntityKeys(ns, newKeys);
+    const missing = [...newKeys.keys()].filter((id) => !oldKeys.has(id));
+    for (const batch of batches(missing, SEEK_BATCH)) {
+      const res = await this._run(
+        "UNWIND $pks AS seek MATCH (n:N {pk:seek}) WHERE n.label = $label " +
+          "RETURN n.doc AS doc, n.id AS stored_id, n.ns AS stored_ns",
+        { pks: batch.map((id) => pk(ns, id)), label: L_ENTITY },
+      );
+      for (const old of docs(res.rows)) oldKeys.set(old.id as string, entityKeys(old));
+    }
+    const stale: string[] = [];
+    for (const [eid, fresh] of newKeys) {
+      const old = oldKeys.get(eid);
+      if (old === undefined) continue;
+      for (const key of [...old].sort(comparePy)) {
+        if (!fresh.has(key)) stale.push(`${ns}\x00${key}\x00${eid}`);
+      }
+    }
+    return stale;
+  }
+
+  /**
+   * Delete removed K rows by primary key.
+   *
+   * @param stale (readonly string[]): primary keys of K rows to delete.
+   */
+  private async deleteKeys(stale: readonly string[]): Promise<void> {
+    for (const batch of batches(stale, SEEK_BATCH)) {
+      await this._run(DELETE_KEYS, { pks: batch }, { writes: true });
+    }
+  }
+
+  /**
    * Write the key rows of some entities, one per entity and match key, so a rewrite merges in place.
    *
    * @param ns (string): namespace.
@@ -1553,13 +1620,18 @@ export class KuzuStore extends AutoCommitStore implements GraphStore {
       await this._run(MERGE_TOKENS, { rows: tokens, ns, label });
       return;
     }
-    if (!this.pendingWrites.getStore()?.held && (await this.upsertBoundedEntities(ns, label, rows))) return;
+    const stale = label === L_ENTITY ? await this.staleKeyPks(ns, rows) : [];
+    if (!this.pendingWrites.getStore()?.held && (await this.upsertBoundedEntities(ns, label, rows))) {
+      await this.deleteKeys(stale);
+      return;
+    }
     if (label === L_ENTITY) await this.mergeKeys(ns, rows);
     for (const [, batch] of writeBatches(
       rows.map(([id, props]) => [null, { pk: pk(ns, id), id, doc: jv(props) }] as const),
     )) {
       await this._run(UPSERT_NODES, { rows: batch, ns, label });
     }
+    await this.deleteKeys(stale);
   }
 
   private async upsertBoundedEntities(ns: string, label: string, rows: readonly NodeRow[]): Promise<boolean> {
