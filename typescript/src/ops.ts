@@ -13191,6 +13191,13 @@ function collapseStanceEvents(ordered: ReadonlyArray<[Date, string, Stance, Prop
     lastForId.set(gid, payload);
     lastStance = stance;
   }
+  if (ordered.length && kept.length) {
+    const [lastAt, tailGid, tailStance, tailProps] = ordered[ordered.length - 1]!;
+    const prev = kept[kept.length - 1]!;
+    if (tailGid === prev[1] && epochMicros(lastAt) > epochMicros(prev[0])) {
+      kept.push([lastAt, tailGid, tailStance, tailProps]);
+    }
+  }
   return kept.map(([start, gid, stance, props], i) => {
     let end: Date | null = null;
     let nextGid: string | null = null;
@@ -13288,8 +13295,10 @@ function stanceRuns(group: ReadonlyMap<string, EdgeRow[]>): StanceRun[] {
   const stampedEvents: Array<[number, Date, number, string, Stance, Props]> = [];
   for (const [gid, pairs] of decoded) {
     const vers = pairs.map(([, ver]) => ver);
+    const statedRevs = vers.filter((ver) => ver.event_time !== null).map((ver) => ver.revision);
     for (const [edge, ver] of pairs) {
       if (replaced.has(JSON.stringify([gid, ver.revision]))) continue;
+      if (ver.event_time === null && statedRevs.some((rev) => rev > ver.revision)) continue;
       if (ver.event_time !== null && correctedAway(ver.event_time, vers)) continue;
       stampedEvents.push([ver.created_at.getTime(), effectiveTime(ver), ver.revision, gid, ver.stance, edge.props]);
     }
@@ -13337,6 +13346,11 @@ function runsMatch(group: ReadonlyMap<string, EdgeRow[]>, runs: readonly StanceR
         return false;
       if (end !== null && versionAsOf(vers, { valid: end, known: null }) !== null) return false;
     }
+  }
+  const tail = runs[runs.length - 1];
+  if (tail !== undefined && tail.end === null && tail.props.event_time != null) {
+    const latest = decoded.get(tail.gid)!.reduce((a, b) => (a.revision >= b.revision ? a : b));
+    if (toIso(latest.event_time) !== toIso(tail.start)) return false;
   }
   return true;
 }
@@ -13420,16 +13434,6 @@ async function syncStanceIntervals(
   for (const [slotKey] of slotMap) {
     const group = bySlot.get(slotKey);
     if (group === undefined) continue;
-    const batchStances = new Set<Stance>();
-    const priorStances = new Set<Stance>();
-    for (const edges of group.values()) {
-      for (const edge of edges) {
-        const ver = preferenceOf(edge);
-        if (epochMicros(ver.created_at) === epochMicros(createdAt)) batchStances.add(ver.stance);
-        else if (epochMicros(ver.created_at) < epochMicros(createdAt)) priorStances.add(ver.stance);
-      }
-    }
-    if (batchStances.size >= 2 && priorStances.size < 2) continue;
     const runs = stanceRuns(group);
     if (!runs.length || runsMatch(group, runs)) continue;
     const latestById = new Map<string, EdgeRow>();
