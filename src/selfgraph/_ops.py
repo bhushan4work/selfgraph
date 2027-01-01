@@ -11850,18 +11850,13 @@ def _stance_runs(
     stances = {ver.stance for pairs in decoded.values() for _, ver in pairs}
     if len(stances) < 2:
         return []
-    dated_by_stance: dict[str, set[str]] = {s: set() for s in stances}
     stamped_events: list[tuple[datetime, datetime, int, str, str, dict]] = []
     for gid, pairs in decoded.items():
         vers = [ver for _, ver in pairs]
         for edge, ver in pairs:
             if ver.event_time is not None and _corrected_away(ver.event_time, vers):
                 continue
-            if ver.event_time is not None:
-                dated_by_stance[ver.stance].add(to_iso(ver.event_time) or "")
             stamped_events.append((ver.created_at, effective_time(ver), ver.revision, gid, ver.stance, edge["props"]))
-    if min(len(dates) for dates in dated_by_stance.values()) < 2:
-        return []
     points: dict[tuple[datetime, str], tuple[str, str, dict]] = {}
     for _, at, _, gid, stance, props in sorted(stamped_events, key=lambda item: (item[0], item[2])):
         for old_at, old_gid in list(points):
@@ -11973,6 +11968,20 @@ async def _sync_stance_intervals(
     rows: list[tuple[str, str, str, dict]] = []
     for slot in slots:
         group = by_slot.get(slot, {})
+        batch_stances = {
+            ver.stance
+            for edges in group.values()
+            for edge in edges
+            if (ver := _preference_of(edge)).created_at == created_at
+        }
+        prior_stances = {
+            ver.stance
+            for edges in group.values()
+            for edge in edges
+            if (ver := _preference_of(edge)).created_at < created_at
+        }
+        if len(batch_stances) >= 2 and len(prior_stances) < 2:
+            continue
         runs = _stance_runs(group)
         if not runs or _runs_match(group, runs):
             continue
