@@ -3031,3 +3031,76 @@ def test_2310_kuzu_erase_drops_orphan_alias_key_row():
         )
     ).rows
     assert all("ada l" not in r["key"].lower() for r in rows), rows
+
+
+def test_2310_erase_drops_restored_value_under_future_revision():
+    e_a = {"name": "Ada", "type": "Person"}
+    e_b = {"name": "Acme", "type": "Company"}
+    rel = {"from_entity": "person:ada", "to_entity": "company:acme", "type": "WORKS_AT"}
+    g = fresh_graph("src")
+    run(g.insert.text("kept", source_id="b", facts={"entities": [e_a, e_b], "relations": [rel]}))
+    res = run(
+        g.insert.text(
+            "first",
+            source_id="a",
+            facts={"entities": [e_a, e_b], "relations": [{**rel, "properties": {"role": "first"}}]},
+        )
+    )
+    rid = res.relations[0].id
+    run(
+        g.insert.text(
+            "second",
+            source_id="a",
+            replace_source=True,
+            facts={"entities": [e_a, e_b], "relations": [{**rel, "properties": {"role": "second"}}]},
+        )
+    )
+    run(g.relations.update(rid, set_properties={"role": "third"}, event_time="2099-01-01"))
+    run(g.insert.text("first", source_id="a", replace_source=True))
+    run(g.sources.erase("a"))
+
+    current = run(g.relations.get(rid))
+    facts = run(g.export_facts()).model_dump()
+    snap = run(g.export_snapshot())
+    assert "first" not in str(current.model_dump()) and "second" not in str(current.model_dump())
+    assert "first" not in str(facts) and "second" not in str(facts)
+    assert "first" not in str(snap) and "second" not in str(snap)
+
+
+@pytest.mark.skipif(not AUTO_COMMIT, reason="the store rolls a cut-off replace back")
+def test_2310_replace_retry_after_evidence_write_failure(monkeypatch):
+    e = {"name": "Ada", "type": "Person"}
+    g = fresh_graph("src")
+    run(g.insert.text("kept", source_id="b", facts={"entities": [e]}))
+    run(g.insert.text("first", source_id="a", facts={"entities": [{**e, "properties": {"role": "first"}}]}))
+    run(
+        g.insert.text(
+            "second",
+            source_id="a",
+            replace_source=True,
+            facts={"entities": [{**e, "properties": {"role": "second"}}]},
+        )
+    )
+
+    real_upsert = g.store.upsert_nodes
+    failed = False
+
+    async def fail_once(ns, label, rows, **kwargs):
+        nonlocal failed
+        if not failed and label == _ops.L_EVIDENCE and any('"again"' in str(p.get("values_json", "")) for _, p in rows):
+            failed = True
+            raise RuntimeError("injected evidence write failure")
+        return await real_upsert(ns, label, rows, **kwargs)
+
+    with monkeypatch.context() as m:
+        m.setattr(g.store, "upsert_nodes", fail_once)
+        with pytest.raises(RuntimeError, match="injected evidence write failure"):
+            run(g.insert.text("first", source_id="a", replace_source=True))
+    assert failed
+    assert run(g.entities.get("person:ada")).properties == {"role": "second"}
+
+    run(g.insert.text("first", source_id="a", replace_source=True))
+    run(g.sources.erase("a"))
+    assert run(g.entities.get("person:ada")).properties == {}
+    assert "first" not in str(run(g.export_facts()).model_dump())
+    assert "first" not in str(run(g.export_snapshot()))
