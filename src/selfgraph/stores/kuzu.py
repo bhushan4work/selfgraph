@@ -1384,10 +1384,10 @@ class KuzuStore(AutoCommitStore):
         @param wanted (Mapping[str, frozenset[str]]): entity ids being updated.
         @return (dict[str, frozenset[str]]): queued match keys by entity id.
         """
-        old_keys: dict[str, frozenset[str]] = {}
+        latest_docs: dict[str, str] = {}
         pending = self._writes()
         if pending is None:
-            return old_keys
+            return {}
         for query, params in pending:
             if (
                 query not in (_UPSERT_NODES, _UPSERT_NEW_NODES)
@@ -1398,8 +1398,8 @@ class KuzuStore(AutoCommitStore):
             for row in params.get("rows", ()):
                 eid = row["id"]
                 if eid in wanted:
-                    old_keys[eid] = entity_keys(json.loads(row["doc"]))
-        return old_keys
+                    latest_docs[eid] = row["doc"]
+        return {eid: entity_keys(json.loads(doc)) for eid, doc in latest_docs.items()}
 
     async def _stale_key_pks(self, ns: str, rows: list[tuple[str, dict]]) -> list[str]:
         """Return primary keys of K rows dropped by updating these entities.
@@ -1585,6 +1585,19 @@ class KuzuStore(AutoCommitStore):
         for rows in groups:
             await self.upsert_nodes(ns, label, rows)
 
+    async def upsert_new_nodes(
+        self, ns: str, label: str, rows: list[tuple[str, dict]], *, extra_label: str | None = None
+    ) -> None:
+        """Merge nodes known not to exist yet, skipping stale-key lookups.
+
+        @param ns (str): namespace.
+        @param label (str): the node label.
+        @param rows (list[tuple[str, dict]]): (node id, properties) pairs.
+        @param extra_label (str | None): validated only; the generic node table has no second label.
+        @return (None): nothing.
+        """
+        await self._upsert_nodes(ns, label, rows, extra_label=extra_label, check_stale=False)
+
     async def upsert_nodes(
         self, ns: str, label: str, rows: list[tuple[str, dict]], *, extra_label: str | None = None
     ) -> None:
@@ -1596,6 +1609,26 @@ class KuzuStore(AutoCommitStore):
         @param extra_label (str | None): validated only; the generic node table has no second label.
         @return (None): nothing.
         """
+        await self._upsert_nodes(ns, label, rows, extra_label=extra_label, check_stale=True)
+
+    async def _upsert_nodes(
+        self,
+        ns: str,
+        label: str,
+        rows: list[tuple[str, dict]],
+        *,
+        extra_label: str | None = None,
+        check_stale: bool = True,
+    ) -> None:
+        """Merge many nodes by id, optionally pruning removed entity key rows.
+
+        @param ns (str): namespace.
+        @param label (str): the node label.
+        @param rows (list[tuple[str, dict]]): (node id, properties) pairs.
+        @param extra_label (str | None): validated only; the generic node table has no second label.
+        @param check_stale (bool): whether to look up and delete removed entity key rows.
+        @return (None): nothing.
+        """
         if extra_label is not None:
             quote_label(extra_label)
         for _, props in rows:
@@ -1604,7 +1637,7 @@ class KuzuStore(AutoCommitStore):
             tokens = [{"pk": _pk(ns, id), "id": id, "token": props["token"]} for id, props in rows]
             await self._run(_MERGE_TOKENS, {"rows": tokens, "ns": ns, "label": label})
             return
-        stale = await self._stale_key_pks(ns, rows) if label == L_ENTITY else []
+        stale = await self._stale_key_pks(ns, rows) if check_stale and label == L_ENTITY else []
         writes = self._writes()
         held = writes is not None and writes.held
         if not held and await self._upsert_bounded_entities(ns, label, rows):
