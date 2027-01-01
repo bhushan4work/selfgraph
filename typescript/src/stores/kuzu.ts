@@ -1378,7 +1378,7 @@ export class KuzuStore extends AutoCommitStore implements GraphStore {
   private pendingEntityKeys(ns: string, wanted: ReadonlyMap<string, ReadonlySet<string>>): Map<string, Set<string>> {
     const oldKeys = new Map<string, Set<string>>();
     const pending = this.pendingWrites.getStore();
-    if (!pending?.held) return oldKeys;
+    if (!pending) return oldKeys;
     for (const [query, params] of pending) {
       if ((query !== UPSERT_NODES && query !== UPSERT_NEW_NODES) || params.label !== L_ENTITY || params.ns !== ns) {
         continue;
@@ -1404,7 +1404,7 @@ export class KuzuStore extends AutoCommitStore implements GraphStore {
     const oldKeys = this.pendingEntityKeys(ns, newKeys);
     const missing = [...newKeys.keys()].filter((id) => !oldKeys.has(id));
     for (const batch of batches(missing, SEEK_BATCH)) {
-      const res = await this._run(
+      const res = await this.executeQuery(
         "UNWIND $pks AS seek MATCH (n:N {pk:seek}) WHERE n.label = $label " +
           "RETURN n.doc AS doc, n.id AS stored_id, n.ns AS stored_ns",
         { pks: batch.map((id) => pk(ns, id)), label: L_ENTITY },
