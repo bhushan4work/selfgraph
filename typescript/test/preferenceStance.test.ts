@@ -9,7 +9,7 @@ import {
   ValidationError,
 } from "../src/index.js";
 import { fromIso } from "../src/internal/time.js";
-import { recheckValueChanges, upsertPreferences } from "../src/ops.js";
+import { recheckValueChanges, upsertPreferences, withClaims } from "../src/ops.js";
 import { forEachStore, freshGraphs, type StoreSpec, storeCalls } from "./helpers.js";
 
 const codes = (pref: { warnings: { code: string }[] }) => pref.warnings.map((w) => w.code);
@@ -1179,6 +1179,10 @@ function suite(spec: StoreSpec) {
     expect(await g.preferences.get(liked, { as_of: "2012-06-01" })).not.toBeNull();
     expect(await g.preferences.get(liked, { as_of: "2016-06-01" })).toBeNull();
     expect(await g.preferences.get(avoided, { as_of: "2016-06-01" })).not.toBeNull();
+
+    await g.insert.facts({ preferences: [{ ...pref, stance: "disinterest", event_time: "2016-01-01" }] });
+    expect(await g.preferences.get(liked, { as_of: "2015-06-01" })).toBeNull();
+    expect(await g.preferences.get(avoided, { as_of: "2015-06-01" })).not.toBeNull();
   });
 
   it("reconciles separate inserts that share the same millisecond", async () => {
@@ -1200,12 +1204,14 @@ function suite(spec: StoreSpec) {
       evidence_ids: [],
     };
     const writeAt = (stance: "preference" | "disinterest", year: number, iso: string) =>
-      upsertPreferences(
-        g.store,
-        g.namespace,
-        [{ ...base, stance, event_time: fromIso(`${year}-01-01`) }],
-        null,
-        fromIso(iso)!,
+      withClaims(() =>
+        upsertPreferences(
+          g.store,
+          g.namespace,
+          [{ ...base, stance, event_time: fromIso(`${year}-01-01`) }],
+          null,
+          fromIso(iso)!,
+        ),
       );
 
     await writeAt("preference", 2013, "2026-01-01T00:00:00.001001Z");
