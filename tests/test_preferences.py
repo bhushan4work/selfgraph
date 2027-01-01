@@ -1200,3 +1200,33 @@ def test_2355_single_date_opposite_stance_matches_chronological_order():
         shuffled = notes[:]
         rng.shuffle(shuffled)
         assert load(shuffled, with_year=False) == load(notes, with_year=False), (trial, notes, shuffled)
+
+
+def test_2355_later_insert_does_not_revive_batch_moved_preference_start():
+    g = fresh_graph("prefs")
+    run(g.insert.facts({"entities": [{"type": "Team", "name": "Core"}, {"type": "Tool", "name": "Slack"}]}))
+    pref = {"subject_entity": "team:core", "key": "chat", "value_entity": "tool:slack"}
+    liked, avoided = (preference_id("team:core", s, "chat", "tool:slack") for s in ("preference", "disinterest"))
+
+    run(g.insert.facts({"preferences": [{**pref, "stance": "preference", "event_time": "2015-01-01"}]}))
+    run(
+        g.insert.facts(
+            {
+                "preferences": [
+                    {**pref, "stance": "preference", "event_time": "2010-01-01"},
+                    {**pref, "stance": "disinterest", "event_time": "2014-01-01"},
+                ]
+            }
+        )
+    )
+    run(
+        g.insert.facts(
+            {"preferences": [{**pref, "stance": "disinterest", "event_time": "2014-01-01", "strength": 0.8}]}
+        )
+    )
+
+    current = run(g.preferences.list("team:core")).items
+    assert [(p.stance, p.event_time.year, p.strength) for p in current] == [("disinterest", 2014, 0.8)]
+    assert run(g.preferences.get(liked, as_of="2012-06-01")) is not None
+    assert run(g.preferences.get(liked, as_of="2016-06-01")) is None
+    assert run(g.preferences.get(avoided, as_of="2016-06-01")) is not None

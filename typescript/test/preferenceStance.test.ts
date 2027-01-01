@@ -8,7 +8,8 @@ import {
   type SelfGraph,
   ValidationError,
 } from "../src/index.js";
-import { recheckValueChanges } from "../src/ops.js";
+import { fromIso } from "../src/internal/time.js";
+import { recheckValueChanges, upsertPreferences } from "../src/ops.js";
 import { forEachStore, freshGraphs, type StoreSpec, storeCalls } from "./helpers.js";
 
 const codes = (pref: { warnings: { code: string }[] }) => pref.warnings.map((w) => w.code);
@@ -1146,6 +1147,73 @@ function suite(spec: StoreSpec) {
       }
       expect(await load(shuffled, false)).toEqual(await load(notes, false));
     }
+  });
+
+  it("keeps a batch-moved preference start excluded after a later insert", async () => {
+    const g = open();
+    await g.insert.facts({
+      entities: [
+        { type: "Team", name: "Core" },
+        { type: "Tool", name: "Slack" },
+      ],
+    });
+    const pref = { subject_entity: "team:core", key: "chat", value_entity: "tool:slack" };
+    const liked = preferenceId("team:core", "preference", "chat", "tool:slack");
+    const avoided = preferenceId("team:core", "disinterest", "chat", "tool:slack");
+
+    await g.insert.facts({ preferences: [{ ...pref, stance: "preference", event_time: "2015-01-01" }] });
+    await g.insert.facts({
+      preferences: [
+        { ...pref, stance: "preference", event_time: "2010-01-01" },
+        { ...pref, stance: "disinterest", event_time: "2014-01-01" },
+      ],
+    });
+    await g.insert.facts({
+      preferences: [{ ...pref, stance: "disinterest", event_time: "2014-01-01", strength: 0.8 }],
+    });
+
+    const current = (await g.preferences.list("team:core")).items;
+    expect(current.map((p) => [p.stance, p.event_time?.getUTCFullYear(), p.strength])).toEqual([
+      ["disinterest", 2014, 0.8],
+    ]);
+    expect(await g.preferences.get(liked, { as_of: "2012-06-01" })).not.toBeNull();
+    expect(await g.preferences.get(liked, { as_of: "2016-06-01" })).toBeNull();
+    expect(await g.preferences.get(avoided, { as_of: "2016-06-01" })).not.toBeNull();
+  });
+
+  it("reconciles separate inserts that share the same millisecond", async () => {
+    const g = open();
+    await g.insert.facts({
+      entities: [
+        { type: "Team", name: "Core" },
+        { type: "Tool", name: "Slack" },
+      ],
+    });
+    const base = {
+      subject_entity: "team:core",
+      key: "chat",
+      value_entity: "tool:slack",
+      id: null,
+      strength: null,
+      about_entity: null,
+      properties: {},
+      evidence_ids: [],
+    };
+    const writeAt = (stance: "preference" | "disinterest", year: number, iso: string) =>
+      upsertPreferences(
+        g.store,
+        g.namespace,
+        [{ ...base, stance, event_time: fromIso(`${year}-01-01`) }],
+        null,
+        fromIso(iso)!,
+      );
+
+    await writeAt("preference", 2013, "2026-01-01T00:00:00.001001Z");
+    await writeAt("preference", 2011, "2026-01-01T00:00:00.001002Z");
+    await writeAt("disinterest", 2012, "2026-01-01T00:00:00.001003Z");
+
+    const current = (await g.preferences.list("team:core")).items;
+    expect(current.map((p) => [p.stance, p.event_time?.getUTCFullYear()])).toEqual([["preference", 2013]]);
   });
 
   it.each([1, 2])(
