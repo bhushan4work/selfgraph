@@ -1,3 +1,5 @@
+import itertools
+import random
 from functools import partial
 
 import pytest
@@ -1163,3 +1165,38 @@ def test_stance_reconciliation_preserves_payloads_custom_ids_corrections_and_ret
         put(g, f"dup-{i}", stance, year, strength=strength)
     listed = run(g.preferences.list("team:core")).items
     assert [(p.stance, p.event_time.year, p.strength) for p in listed] == [("disinterest", 2019, 0.1)]
+
+
+def test_2355_single_date_opposite_stance_matches_chronological_order():
+    team = {"entities": [{"type": "Team", "name": "Core"}, {"type": "Tool", "name": "Slack"}]}
+    liked, avoided = (preference_id("team:core", s, "chat", "tool:slack") for s in ("preference", "disinterest"))
+
+    def load(notes: list[tuple[str, int]], *, with_year: bool):
+        g = fresh_graph("prefs")
+        run(g.insert.facts(team))
+        for stance, year in notes:
+            fact = {"subject_entity": "team:core", "key": "chat", "value_entity": "tool:slack", "stance": stance}
+            run(g.insert.facts({"preferences": [{**fact, "event_time": f"{year}-01-01"}]}, source_id=f"n{year}"))
+        entry = (lambda p: (p.stance, p.event_time.year)) if with_year else (lambda p: p.stance)
+        current = [entry(p) for p in run(g.preferences.list("team:core")).items]
+        years = sorted({y for _, y in notes})
+        past = {}
+        for y in (years[0] - 1, *years, years[-1] + 1):
+            seen = [entry(p) for pid in (liked, avoided) if (p := run(g.preferences.get(pid, as_of=f"{y}-06-01")))]
+            past[y] = sorted(seen)
+        return current, past
+
+    repro = [("preference", 2013), ("preference", 2011), ("disinterest", 2012)]
+    expected_repro = load(sorted(repro, key=lambda n: n[1]), with_year=True)
+    assert expected_repro[0] == [("preference", 2013)]
+    for order in itertools.permutations(repro):
+        assert load(list(order), with_year=True) == expected_repro, order
+
+    rng = random.Random(2355)
+    for trial in range(100):
+        n = rng.randint(3, 6)
+        years = sorted(rng.sample(range(2010, 2026), n))
+        notes = [(rng.choice(("preference", "disinterest")), y) for y in years]
+        shuffled = notes[:]
+        rng.shuffle(shuffled)
+        assert load(shuffled, with_year=False) == load(notes, with_year=False), (trial, notes, shuffled)

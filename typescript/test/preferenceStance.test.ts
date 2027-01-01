@@ -1078,6 +1078,76 @@ function suite(spec: StoreSpec) {
     ]);
   });
 
+  it("reconciles single-date opposite stances regardless of load order", async () => {
+    const entities = [
+      { type: "Team", name: "Core" },
+      { type: "Tool", name: "Slack" },
+    ];
+    const liked = preferenceId("team:core", "preference", "chat", "tool:slack");
+    const avoided = preferenceId("team:core", "disinterest", "chat", "tool:slack");
+    const load = async (notes: ReadonlyArray<["preference" | "disinterest", number]>, withYear: boolean) => {
+      const g = open();
+      await g.insert.facts({ entities });
+      for (const [stance, year] of notes) {
+        const fact = { subject_entity: "team:core", key: "chat", value_entity: "tool:slack", stance };
+        await g.insert.facts({ preferences: [{ ...fact, event_time: `${year}-01-01` }] }, { source_id: `n${year}` });
+      }
+      const entry = (p: Preference) => (withYear ? [p.stance, p.event_time?.getUTCFullYear()] : p.stance);
+      const current = (await g.preferences.list("team:core")).items.map(entry);
+      const years = [...new Set(notes.map(([, y]) => y))].sort((a, b) => a - b);
+      const past: Record<number, unknown[]> = {};
+      for (const y of [years[0]! - 1, ...years, years.at(-1)! + 1]) {
+        const seen = [];
+        for (const pid of [liked, avoided]) {
+          const p = await g.preferences.get(pid, { as_of: `${y}-06-01` });
+          if (p !== null) seen.push(entry(p));
+        }
+        past[y] = seen.sort();
+      }
+      return { current, past };
+    };
+
+    const repro: Array<["preference" | "disinterest", number]> = [
+      ["preference", 2013],
+      ["preference", 2011],
+      ["disinterest", 2012],
+    ];
+    const expectedRepro = await load([...repro].sort((a, b) => a[1] - b[1]), true);
+    expect(expectedRepro.current).toEqual([["preference", 2013]]);
+    const perms = (items: typeof repro): Array<typeof repro> =>
+      items.length <= 1
+        ? [items]
+        : items.flatMap((item, i) =>
+            perms([...items.slice(0, i), ...items.slice(i + 1)]).map((rest) => [item, ...rest]),
+          );
+    for (const order of perms(repro)) expect(await load(order, true)).toEqual(expectedRepro);
+
+    let seedVal = 2355;
+    const rand = () => {
+      seedVal = (seedVal * 1664525 + 1013904223) >>> 0;
+      return seedVal / 0x100000000;
+    };
+    for (let trial = 0; trial < 40; trial += 1) {
+      const n = 3 + Math.floor(rand() * 4);
+      const pool = Array.from({ length: 16 }, (_, i) => 2010 + i);
+      for (let i = pool.length - 1; i > 0; i -= 1) {
+        const j = Math.floor(rand() * (i + 1));
+        [pool[i], pool[j]] = [pool[j]!, pool[i]!];
+      }
+      const years = pool.slice(0, n).sort((a, b) => a - b);
+      const notes: Array<["preference" | "disinterest", number]> = years.map((y) => [
+        rand() < 0.5 ? "preference" : "disinterest",
+        y,
+      ]);
+      const shuffled = [...notes];
+      for (let i = shuffled.length - 1; i > 0; i -= 1) {
+        const j = Math.floor(rand() * (i + 1));
+        [shuffled[i], shuffled[j]] = [shuffled[j]!, shuffled[i]!];
+      }
+      expect(await load(shuffled, false)).toEqual(await load(notes, false));
+    }
+  });
+
   it.each([1, 2])(
     "correct revision %i keeps the opposite stance retired from the preference start",
     async (revision) => {
