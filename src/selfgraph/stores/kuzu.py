@@ -302,6 +302,29 @@ class _Writes(list[tuple[str, dict]]):
         return taken
 
 
+def _drop_readded_deletes(writes: list[tuple[str, dict]]) -> list[tuple[str, dict]]:
+    """Omit key deletions whose primary key is merged again later in the same write group.
+
+    @param writes (list[tuple[str, dict]]): queued statements in execution order.
+    @return (list[tuple[str, dict]]): statements with superseded key deletions removed.
+    """
+    seen: set[str] = set()
+    out: list[tuple[str, dict]] = []
+    for query, params in reversed(writes):
+        if query == _DELETE_KEYS:
+            rows = [row for row in params["rows"] if row["pk"] not in seen]
+            if rows:
+                out.append((query, {**params, "rows": rows}))
+            continue
+        if query == _MERGE_KEYS:
+            seen.update(row["pk"] for row in params["rows"])
+        elif query == _UPSERT_NEW_NODES:
+            seen.update(row["pk"] for row in params["keys"])
+        out.append((query, params))
+    out.reverse()
+    return out
+
+
 def _grouped(writes: list[tuple[str, dict]]) -> list[tuple[str, dict]]:
     """Join the held statements between two that must keep their place: a deletion, an update, or one written alone,
     and a merge of an edge that an earlier merge wrote with is_current null where this one has a value, or the reverse.
@@ -313,7 +336,7 @@ def _grouped(writes: list[tuple[str, dict]]) -> list[tuple[str, dict]]:
     run: list[tuple[str, dict]] = []
     merged: dict[str, bool] = {}
     for query, params in writes:
-        alone = query not in _WRITES or "rows" not in params
+        alone = query not in _WRITES
         rows = params["rows"] if not alone and _MERGE_EDGES in query else []
         null = bool(rows) and rows[0]["isc"] is None
         if alone or any(merged.get(row["k"], null) != null for row in rows):
@@ -335,6 +358,8 @@ def _joined(writes: list[tuple[str, dict]]) -> list[tuple[str, dict]]:
     @param writes (list[tuple[str, dict]]): the statements and their parameters, in order.
     @return (list[tuple[str, dict]]): fewer statements that leave the same graph, except for an edge _joined keeps.
     """
+    if any(query == _DELETE_KEYS for query, _ in writes):
+        writes = _drop_readded_deletes(writes)
     groups: dict[tuple, tuple[str, dict, list[dict]]] = {}
     for query, params in writes:
         shared = {name: value for name, value in params.items() if name != "rows"}
@@ -351,8 +376,8 @@ def _joined(writes: list[tuple[str, dict]]) -> list[tuple[str, dict]]:
         groups.setdefault(key, (query, shared, []))[2].extend(rows)
     joined = []
     for query, shared, rows in groups.values():
-        rank = 0 if "pk" in rows[0] else 2 if _MERGE_EDGES in query else 1
-        if not rank:
+        rank = 3 if query == _DELETE_KEYS else 0 if "pk" in rows[0] else 2 if _MERGE_EDGES in query else 1
+        if rank in (0, 3):
             rows = list({row["pk"]: row for row in rows}.values())
         joined += [(rank, query, {**shared, "rows": batch}) for batch in _batches(rows, _HELD_ROWS)]
     return [(query, params) for _, query, params in sorted(joined, key=lambda group: group[0])]
@@ -583,7 +608,7 @@ _UPSERT_NEW_NODES = (
     "SET k.ns = $ns, k.key = key.key, k.eid = key.eid "
     "WITH count(*) AS key_count " + _UPSERT_NODES
 )
-_DELETE_KEYS = "MATCH (k:K) WHERE k.pk IN $pks DELETE k"
+_DELETE_KEYS = "UNWIND $rows AS row MATCH (k:K {pk: row.pk}) DELETE k"
 _EDGE_ROWS = (
     "UNWIND $rows AS row WITH row, row.f AS f MATCH (a:N {pk: f}) WITH a, row, row.t AS t MATCH (b:N {pk: t}) "
     "WHERE a.label = $fl AND b.label = $tl "
@@ -1410,7 +1435,7 @@ class KuzuStore(AutoCommitStore):
         @return (None): nothing.
         """
         for batch in _batches(stale, _SEEK_BATCH):
-            await self._run(_DELETE_KEYS, {"pks": batch}, writes=True)
+            await self._run(_DELETE_KEYS, {"rows": [{"pk": pk} for pk in batch]}, writes=True)
 
     async def _merge_keys(self, ns: str, rows: list[tuple[str, dict]]) -> None:
         """Write the key rows of some entities, one per entity and match key, so a rewrite merges in place.
