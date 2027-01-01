@@ -11825,6 +11825,10 @@ def _collapse_stance_events(
         kept.append((at, gid, stance, props))
         last_for_id[gid] = payload
         last_stance = stance
+    if ordered:
+        (last_at, _), (tail_gid, tail_stance, tail_props) = ordered[-1]
+        if kept and tail_gid == kept[-1][1] and last_at > kept[-1][0]:
+            kept.append((last_at, tail_gid, tail_stance, tail_props))
     result: list[tuple[datetime, str, str, dict, datetime | None, str | None]] = []
     for i, (start, gid, stance, props) in enumerate(kept):
         end: datetime | None = None
@@ -11886,8 +11890,11 @@ def _stance_runs(
     stamped_events: list[tuple[datetime, datetime, int, str, str, dict]] = []
     for gid, pairs in decoded.items():
         vers = [ver for _, ver in pairs]
+        stated_revs = [ver.revision for ver in vers if ver.event_time is not None]
         for edge, ver in pairs:
             if (gid, ver.revision) in replaced:
+                continue
+            if ver.event_time is None and any(rev > ver.revision for rev in stated_revs):
                 continue
             if ver.event_time is not None and _corrected_away(ver.event_time, vers):
                 continue
@@ -11933,6 +11940,11 @@ def _runs_match(
                 return False
             if end is not None and version_as_of(vers, AsOf(end, None)) is not None:
                 return False
+    if runs and runs[-1][4] is None:
+        last_start, last_gid, _, last_props, _, _ = runs[-1]
+        latest = max(decoded[last_gid], key=lambda v: v.revision)
+        if last_props.get("event_time") is not None and to_iso(latest.event_time) != to_iso(last_start):
+            return False
     return True
 
 
@@ -12003,20 +12015,6 @@ async def _sync_stance_intervals(
     rows: list[tuple[str, str, str, dict]] = []
     for slot in slots:
         group = by_slot.get(slot, {})
-        batch_stances = {
-            ver.stance
-            for edges in group.values()
-            for edge in edges
-            if (ver := _preference_of(edge)).created_at == created_at
-        }
-        prior_stances = {
-            ver.stance
-            for edges in group.values()
-            for edge in edges
-            if (ver := _preference_of(edge)).created_at < created_at
-        }
-        if len(batch_stances) >= 2 and len(prior_stances) < 2:
-            continue
         runs = _stance_runs(group)
         if not runs or _runs_match(group, runs):
             continue
