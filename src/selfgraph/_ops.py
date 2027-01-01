@@ -9169,9 +9169,6 @@ async def withdraw_values(
             props.update(properties_json=_dumps(new), updated_at=taken)
             by_type.setdefault(node["type"], []).append((eid, props))
             changed[eid] = decode_entity(props)
-    for etype, group in by_type.items():
-        for batch in _batches(group):
-            await runner.upsert_nodes(ns, L_ENTITY, batch, extra_label=etype)
 
     updates: list[tuple[str, Mapping[str, Any]]] = []
     warnings: list[InsertWarning] = []
@@ -9207,11 +9204,16 @@ async def withdraw_values(
             "values": [],
         }
         _restored_again(backing[rid], active, current.properties, new, taken, restated)
+        if was.revision != current.revision:
+            _restored_again(backing[rid], active, was.properties, now_new, taken, restated)
         updates.append((rid, change))
-    if updates:
-        changed.update((r.id, r) for r in await update_relations(runner, ns, updates, known=known))
     for batch in _batches(list(restated.items())):
         await runner.upsert_nodes(ns, L_EVIDENCE, batch)
+    for etype, group in by_type.items():
+        for batch in _batches(group):
+            await runner.upsert_nodes(ns, L_ENTITY, batch, extra_label=etype)
+    if updates:
+        changed.update((r.id, r) for r in await update_relations(runner, ns, updates, known=known))
     return changed, warnings
 
 

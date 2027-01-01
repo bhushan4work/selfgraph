@@ -9974,9 +9974,6 @@ export async function withdrawValues(
     byType.get(type)!.push([eid, props]);
     entities.set(eid, decodeEntity(props));
   }
-  for (const [etype, group] of byType) {
-    for (const batch of batches(group)) await runner.upsertNodes(ns, L_ENTITY, batch, { extra_label: etype });
-  }
 
   const updates: Array<[string, UpdateRelationArgs]> = [];
   for (const [rid, edges] of await relationVersions(runner, ns, rids)) {
@@ -10008,6 +10005,7 @@ export async function withdrawValues(
       epochMicros(effectiveTime(r)) < epochMicros(at) &&
       (r.event_time !== null || epochMicros(at) < epochMicros(known));
     restoredAgain(rows, active, current.properties, fresh, taken, restated);
+    if (was.revision !== current.revision) restoredAgain(rows, active, was.properties, nowFresh, taken, restated);
     updates.push([
       rid,
       {
@@ -10022,9 +10020,12 @@ export async function withdrawValues(
       },
     ]);
   }
+  for (const batch of batches([...restated.entries()])) await runner.upsertNodes(ns, L_EVIDENCE, batch);
+  for (const [etype, group] of byType) {
+    for (const batch of batches(group)) await runner.upsertNodes(ns, L_ENTITY, batch, { extra_label: etype });
+  }
   if (updates.length)
     for (const rel of await updateRelations(runner, ns, updates, undefined, {}, known)) relations.set(rel.id, rel);
-  for (const batch of batches([...restated.entries()])) await runner.upsertNodes(ns, L_EVIDENCE, batch);
   return [entities, relations, warnings];
 }
 
