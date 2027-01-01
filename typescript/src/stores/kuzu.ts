@@ -1376,18 +1376,20 @@ export class KuzuStore extends AutoCommitStore implements GraphStore {
    * @return (Map<string, Set<string>>): queued match keys by entity id.
    */
   private pendingEntityKeys(ns: string, wanted: ReadonlyMap<string, ReadonlySet<string>>): Map<string, Set<string>> {
-    const oldKeys = new Map<string, Set<string>>();
+    const latestDocs = new Map<string, string>();
     const pending = this.pendingWrites.getStore();
-    if (!pending) return oldKeys;
+    if (!pending) return new Map();
     for (const [query, params] of pending) {
       if ((query !== UPSERT_NODES && query !== UPSERT_NEW_NODES) || params.label !== L_ENTITY || params.ns !== ns) {
         continue;
       }
       for (const row of (params.rows as Row[] | undefined) ?? []) {
         const eid = row.id as string;
-        if (wanted.has(eid)) oldKeys.set(eid, entityKeys(JSON.parse(row.doc as string) as Props));
+        if (wanted.has(eid)) latestDocs.set(eid, row.doc as string);
       }
     }
+    const oldKeys = new Map<string, Set<string>>();
+    for (const [eid, doc] of latestDocs) oldKeys.set(eid, entityKeys(JSON.parse(doc) as Props));
     return oldKeys;
   }
 
@@ -1628,6 +1630,23 @@ export class KuzuStore extends AutoCommitStore implements GraphStore {
   }
 
   /**
+   * Merge nodes known not to exist yet, skipping stale-key lookups.
+   *
+   * @param ns (string): namespace.
+   * @param label (string): the node label.
+   * @param rows (readonly NodeRow[]): [node id, properties] pairs.
+   * @param options (UpsertNodeOptions): the extra label, validated only.
+   */
+  async upsertNewNodes(
+    ns: string,
+    label: string,
+    rows: readonly NodeRow[],
+    options: UpsertNodeOptions = {},
+  ): Promise<void> {
+    await this.writeNodes(ns, label, rows, options, false);
+  }
+
+  /**
    * Merge many nodes by id, a batch per statement, since each Kuzu statement commits on its own.
    *
    * @param ns (string): namespace.
@@ -1641,6 +1660,25 @@ export class KuzuStore extends AutoCommitStore implements GraphStore {
     rows: readonly NodeRow[],
     options: UpsertNodeOptions = {},
   ): Promise<void> {
+    await this.writeNodes(ns, label, rows, options, true);
+  }
+
+  /**
+   * Merge many nodes by id, optionally pruning removed entity key rows.
+   *
+   * @param ns (string): namespace.
+   * @param label (string): the node label.
+   * @param rows (readonly NodeRow[]): [node id, properties] pairs.
+   * @param options (UpsertNodeOptions): the extra label, validated only.
+   * @param checkStale (boolean): whether to look up and delete removed entity key rows.
+   */
+  private async writeNodes(
+    ns: string,
+    label: string,
+    rows: readonly NodeRow[],
+    options: UpsertNodeOptions,
+    checkStale: boolean,
+  ): Promise<void> {
     if (options.extra_label != null) quoteLabel(options.extra_label);
     for (const [, props] of rows) requireKeys(props);
     if (label === L_WRITE_GENERATION) {
@@ -1648,7 +1686,7 @@ export class KuzuStore extends AutoCommitStore implements GraphStore {
       await this._run(MERGE_TOKENS, { rows: tokens, ns, label });
       return;
     }
-    const stale = label === L_ENTITY ? await this.staleKeyPks(ns, rows) : [];
+    const stale = checkStale && label === L_ENTITY ? await this.staleKeyPks(ns, rows) : [];
     if (!this.pendingWrites.getStore()?.held && (await this.upsertBoundedEntities(ns, label, rows))) {
       await this.deleteKeys(stale);
       return;

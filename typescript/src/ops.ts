@@ -2847,7 +2847,11 @@ export async function upsertEntities(
     byType.set(props.type as string, rows);
   }
   if (runner.upsertTypedNodes) {
-    await runner.upsertTypedNodes(ns, L_ENTITY, byType);
+    if (runner.upsertNewNodes && [...writes.keys()].every((eid) => !stored.has(eid))) {
+      for (const [etype, rows] of byType) await runner.upsertNewNodes(ns, L_ENTITY, rows, { extra_label: etype });
+    } else {
+      await runner.upsertTypedNodes(ns, L_ENTITY, byType);
+    }
     byType.clear();
   }
   for (const [etype, rows] of byType) {
