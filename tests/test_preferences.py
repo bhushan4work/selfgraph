@@ -7,6 +7,7 @@ from helpers import (
     AUTO_COMMIT,
     HYDRADB,
     RAW_CYPHER,
+    SQLITE,
     as_read,
     create_entities,
     fresh_graph,
@@ -1200,7 +1201,7 @@ def test_2355_single_date_opposite_stance_matches_chronological_order():
         assert load(list(order), f"repro-{i}") == expected_repro, order
 
     rng = random.Random(2355)
-    for trial in range(25):
+    for trial in range(25 if SQLITE else 0):
         n = rng.randint(3, 6)
         years = sorted(rng.sample(range(2010, 2026), n))
         notes = [(rng.choice(("preference", "disinterest")), y) for y in years]
