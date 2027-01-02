@@ -11894,6 +11894,12 @@ def _stance_runs(
         for edge, ver in pairs:
             if ver.event_time is None and any(rev > ver.revision for rev in stated_revs):
                 continue
+            if (
+                ver.event_time is not None
+                and ver.event_time == ver.created_at
+                and any(rev < ver.revision for rev in stated_revs)
+            ):
+                continue
             if ver.event_time is not None and _corrected_away(ver.event_time, vers):
                 continue
             if ver.event_time is not None:
