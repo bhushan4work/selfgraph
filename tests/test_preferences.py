@@ -1215,9 +1215,7 @@ def test_2355_single_date_opposite_stance_matches_chronological_order():
     def put_seq(key: str, steps: list[list[tuple[str, int | None]]], sources: list[str] | None = None):
         pref = {"subject_entity": "team:core", "key": key, "value_entity": "tool:slack"}
         for idx, batch in enumerate(steps):
-            facts = [
-                {**pref, "stance": s, **({"event_time": f"{y}-01-01"} if y is not None else {})} for s, y in batch
-            ]
+            facts = [{**pref, "stance": s, **({"event_time": f"{y}-01-01"} if y is not None else {})} for s, y in batch]
             run(g.insert.facts({"preferences": facts}, source_id=sources[idx] if sources else None))
 
     put_seq("undated-old", [[("preference", None)], [("preference", 2012)], [("disinterest", 2014)]])
