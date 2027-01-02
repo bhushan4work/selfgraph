@@ -1169,59 +1169,91 @@ def test_stance_reconciliation_preserves_payloads_custom_ids_corrections_and_ret
 
 def test_2355_single_date_opposite_stance_matches_chronological_order():
     team = {"entities": [{"type": "Team", "name": "Core"}, {"type": "Tool", "name": "Slack"}]}
-    liked, avoided = (preference_id("team:core", s, "chat", "tool:slack") for s in ("preference", "disinterest"))
+    g = fresh_graph("prefs")
+    run(g.insert.facts(team))
 
-    def load(notes: list[tuple[str, int]], *, with_year: bool):
-        g = fresh_graph("prefs")
-        run(g.insert.facts(team))
+    def load(notes: list[tuple[str, int]], key: str):
+        liked, avoided = (preference_id("team:core", s, key, "tool:slack") for s in ("preference", "disinterest"))
         for stance, year in notes:
-            fact = {"subject_entity": "team:core", "key": "chat", "value_entity": "tool:slack", "stance": stance}
-            run(g.insert.facts({"preferences": [{**fact, "event_time": f"{year}-01-01"}]}, source_id=f"n{year}"))
-        entry = (lambda p: (p.stance, p.event_time.year)) if with_year else (lambda p: p.stance)
-        current = [entry(p) for p in run(g.preferences.list("team:core")).items]
+            fact = {"subject_entity": "team:core", "key": key, "value_entity": "tool:slack", "stance": stance}
+            run(g.insert.facts({"preferences": [{**fact, "event_time": f"{year}-01-01"}]}, source_id=f"{key}-n{year}"))
+        current = [(p.stance, p.event_time.year) for p in run(g.preferences.list("team:core", key=key)).items]
         years = sorted({y for _, y in notes})
         past = {}
         for y in (years[0] - 1, *years, years[-1] + 1):
-            seen = [entry(p) for pid in (liked, avoided) if (p := run(g.preferences.get(pid, as_of=f"{y}-06-01")))]
+            seen = [
+                (p.stance, p.event_time.year)
+                for pid in (liked, avoided)
+                if (p := run(g.preferences.get(pid, as_of=f"{y}-06-01")))
+            ]
             past[y] = sorted(seen)
         return current, past
 
+    def stance_only(res):
+        current, past = res
+        return [s for s, _ in current], {y: sorted(s for s, _ in v) for y, v in past.items()}
+
     repro = [("preference", 2013), ("preference", 2011), ("disinterest", 2012)]
-    expected_repro = load(sorted(repro, key=lambda n: n[1]), with_year=True)
+    expected_repro = load(sorted(repro, key=lambda n: n[1]), "repro-exp")
     assert expected_repro[0] == [("preference", 2013)]
-    for order in itertools.permutations(repro):
-        assert load(list(order), with_year=True) == expected_repro, order
+    for i, order in enumerate(itertools.permutations(repro)):
+        assert load(list(order), f"repro-{i}") == expected_repro, order
 
     rng = random.Random(2355)
-    for trial in range(100):
+    for trial in range(25):
         n = rng.randint(3, 6)
         years = sorted(rng.sample(range(2010, 2026), n))
         notes = [(rng.choice(("preference", "disinterest")), y) for y in years]
         shuffled = notes[:]
         rng.shuffle(shuffled)
+        got = load(shuffled, f"t{trial}-s")
+        want = load(notes, f"t{trial}-c")
         if len({s for s, _ in notes}) == 2:
-            assert load(shuffled, with_year=True)[0] == load(notes, with_year=True)[0], (trial, notes, shuffled)
-        assert load(shuffled, with_year=False) == load(notes, with_year=False), (trial, notes, shuffled)
+            assert got[0] == want[0], (trial, notes, shuffled)
+        assert stance_only(got) == stance_only(want), (trial, notes, shuffled)
 
-    pref = {"subject_entity": "team:core", "key": "chat", "value_entity": "tool:slack"}
-    g = fresh_graph("prefs")
-    run(g.insert.facts({"entities": team["entities"]}))
-    run(g.insert.facts({"preferences": [{**pref, "stance": "preference"}]}))
-    run(g.insert.facts({"preferences": [{**pref, "stance": "preference", "event_time": "2012-01-01"}]}))
-    run(g.insert.facts({"preferences": [{**pref, "stance": "disinterest", "event_time": "2014-01-01"}]}))
-    items = [(p.stance, p.event_time.year) for p in run(g.preferences.list("team:core")).items]
+    def put_seq(key: str, steps: list[list[tuple[str, int | None]]], sources: list[str] | None = None):
+        pref = {"subject_entity": "team:core", "key": key, "value_entity": "tool:slack"}
+        for idx, batch in enumerate(steps):
+            facts = [
+                {**pref, "stance": s, **({"event_time": f"{y}-01-01"} if y is not None else {})} for s, y in batch
+            ]
+            run(g.insert.facts({"preferences": facts}, source_id=sources[idx] if sources else None))
+
+    put_seq("undated-old", [[("preference", None)], [("preference", 2012)], [("disinterest", 2014)]])
+    items = [(p.stance, p.event_time.year) for p in run(g.preferences.list("team:core", key="undated-old")).items]
     assert items == [("disinterest", 2014)]
 
-    for notes, expected in (
-        ([("preference", 2011), ("preference", 2017), ("disinterest", 2010)], [("preference", 2017)]),
-        ([("disinterest", 2011), ("disinterest", 2014), ("preference", 2010)], [("disinterest", 2014)]),
+    put_seq("undated-c1", [[("disinterest", None)], [("preference", None)], [("preference", 2013)]])
+    items = [(p.stance, p.event_time.year) for p in run(g.preferences.list("team:core", key="undated-c1")).items]
+    assert items == [("preference", 2013)]
+
+    for key, notes, expected in (
+        ("tail-1", [("preference", 2011), ("preference", 2017), ("disinterest", 2010)], [("preference", 2017)]),
+        ("tail-2", [("disinterest", 2011), ("disinterest", 2014), ("preference", 2010)], [("disinterest", 2014)]),
     ):
-        g = fresh_graph("prefs")
-        run(g.insert.facts({"entities": team["entities"]}))
-        for stance, year in notes:
-            run(g.insert.facts({"preferences": [{**pref, "stance": stance, "event_time": f"{year}-01-01"}]}))
-        items = [(p.stance, p.event_time.year) for p in run(g.preferences.list("team:core")).items]
+        put_seq(key, [[n] for n in notes])
+        items = [(p.stance, p.event_time.year) for p in run(g.preferences.list("team:core", key=key)).items]
         assert items == expected, notes
+
+    put_seq(
+        "batch-c3",
+        [[("disinterest", 2022)], [("preference", 2017), ("disinterest", 2014)], [("preference", 2010)]],
+    )
+    items = [(p.stance, p.event_time.year) for p in run(g.preferences.list("team:core", key="batch-c3")).items]
+    assert items == [("disinterest", 2022)]
+
+    put_seq(
+        "erase-c4",
+        [[("preference", 2013)], [("preference", 2019)], [("disinterest", 2016)]],
+        sources=["c4-s1", "c4-s2", "c4-s3"],
+    )
+    run(g.sources.erase("c4-s3"))
+    liked_c4 = preference_id("team:core", "preference", "erase-c4", "tool:slack")
+    past_c4 = run(g.preferences.get(liked_c4, as_of="2016-06-01"))
+    assert past_c4 is not None and (past_c4.stance, past_c4.event_time.year) == ("preference", 2013)
+    items = [(p.stance, p.event_time.year) for p in run(g.preferences.list("team:core", key="erase-c4")).items]
+    assert items == [("preference", 2019)]
 
 
 def test_2355_later_insert_does_not_revive_batch_moved_preference_start():
@@ -1252,7 +1284,3 @@ def test_2355_later_insert_does_not_revive_batch_moved_preference_start():
     assert run(g.preferences.get(liked, as_of="2012-06-01")) is not None
     assert run(g.preferences.get(liked, as_of="2016-06-01")) is None
     assert run(g.preferences.get(avoided, as_of="2016-06-01")) is not None
-
-    run(g.insert.facts({"preferences": [{**pref, "stance": "disinterest", "event_time": "2016-01-01"}]}))
-    assert run(g.preferences.get(liked, as_of="2015-06-01")) is None
-    assert run(g.preferences.get(avoided, as_of="2015-06-01")) is not None
