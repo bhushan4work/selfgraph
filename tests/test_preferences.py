@@ -1226,6 +1226,10 @@ def test_2355_single_date_opposite_stance_matches_chronological_order():
     items = [(p.stance, p.event_time.year) for p in run(g.preferences.list("team:core", key="undated-c1")).items]
     assert items == [("preference", 2013)]
 
+    put_seq("undated-last", [[("disinterest", 2012)], [("preference", None)], [("preference", 2010)]])
+    items = [p.stance for p in run(g.preferences.list("team:core", key="undated-last")).items]
+    assert items == ["preference"]
+
     for key, notes, expected in (
         ("tail-1", [("preference", 2011), ("preference", 2017), ("disinterest", 2010)], [("preference", 2017)]),
         ("tail-2", [("disinterest", 2011), ("disinterest", 2014), ("preference", 2010)], [("disinterest", 2014)]),

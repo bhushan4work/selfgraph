@@ -11873,6 +11873,22 @@ def _replaced_by_batch_move(decoded: Mapping[str, list[tuple[dict, Preference]]]
     return replaced
 
 
+def _undated_replaced(ver: Preference, vers: list[Preference], other_since: datetime) -> bool:
+    """Report whether a later dated revision supersedes an undated preference version.
+
+    @param ver (Preference): undated version to check.
+    @param vers (list[Preference]): all versions of the same preference id.
+    @param other_since (datetime): earliest write timestamp of any opposite-stance version.
+    @return (bool): True when a later dated revision takes over from this undated version.
+    """
+    return any(
+        other.revision > ver.revision
+        and other.event_time is not None
+        and (other.event_time > ver.created_at or ver.created_at <= other_since)
+        for other in vers
+    )
+
+
 def _stance_runs(
     group: Mapping[str, list[dict]],
 ) -> list[tuple[datetime, str, str, dict, datetime | None, str | None]]:
@@ -11886,13 +11902,16 @@ def _stance_runs(
     stances = {ver.stance for pairs in decoded.values() for _, ver in pairs}
     if len(stances) < 2:
         return []
+    earliest_other = {
+        s: min(ver.created_at for pairs in decoded.values() for _, ver in pairs if ver.stance != s) for s in stances
+    }
     dated_by_stance: dict[str, set[str]] = {s: set() for s in stances}
     stamped_events: list[tuple[datetime, datetime, int, str, str, dict]] = []
     for gid, pairs in decoded.items():
         vers = [ver for _, ver in pairs]
         stated_revs = [ver.revision for ver in vers if ver.event_time is not None]
         for edge, ver in pairs:
-            if ver.event_time is None and any(rev > ver.revision for rev in stated_revs):
+            if ver.event_time is None and _undated_replaced(ver, vers, earliest_other[ver.stance]):
                 continue
             if (
                 ver.event_time is not None

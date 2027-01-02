@@ -13275,6 +13275,51 @@ function replacedByBatchMove(decoded: ReadonlyMap<string, ReadonlyArray<[EdgeRow
 }
 
 /**
+ * Report whether a later dated revision supersedes an undated preference version.
+ *
+ * @param ver (Preference): undated version to check.
+ * @param vers (readonly Preference[]): all versions of the same preference id.
+ * @param otherSince (number): earliest write timestamp (microseconds) of any opposite-stance version.
+ * @return (boolean): true when a later dated revision takes over from this undated version.
+ */
+function undatedReplaced(ver: Preference, vers: readonly Preference[], otherSince: number): boolean {
+  const created = epochMicros(ver.created_at);
+  return vers.some(
+    (other) =>
+      other.revision > ver.revision &&
+      other.event_time !== null &&
+      (epochMicros(other.event_time) > created || created <= otherSince),
+  );
+}
+
+/**
+ * Find the earliest write timestamp (microseconds) among opposite-stance versions for each stance.
+ *
+ * @param decoded (ReadonlyMap<string, ReadonlyArray<[EdgeRow, Preference]>>): decoded versions keyed by id.
+ * @param stances (ReadonlySet<Stance>): stances present in the slot.
+ * @return (Map<Stance, number>): earliest opposite-stance write timestamp per stance.
+ */
+function earliestOtherCreated(
+  decoded: ReadonlyMap<string, ReadonlyArray<[EdgeRow, Preference]>>,
+  stances: ReadonlySet<Stance>,
+): Map<Stance, number> {
+  const result = new Map<Stance, number>();
+  for (const stance of stances) {
+    let earliest = Number.POSITIVE_INFINITY;
+    for (const pairs of decoded.values()) {
+      for (const [, ver] of pairs) {
+        if (ver.stance !== stance) {
+          const at = epochMicros(ver.created_at);
+          if (at < earliest) earliest = at;
+        }
+      }
+    }
+    result.set(stance, earliest);
+  }
+  return result;
+}
+
+/**
  * Build ordered stance entries from opposing preferences, preserving payloads and skipping corrected starts.
  *
  * @param group (ReadonlyMap<string, EdgeRow[]>): stored edge versions keyed by preference id.
@@ -13291,13 +13336,14 @@ function stanceRuns(group: ReadonlyMap<string, EdgeRow[]>): StanceRun[] {
     for (const [, ver] of pairs) stances.add(ver.stance);
   }
   if (stances.size < 2) return [];
+  const otherSince = earliestOtherCreated(decoded, stances);
   const datedByStance = new Map<Stance, Set<string>>([...stances].map((s) => [s, new Set()]));
   let stampedEvents: Array<[number, Date, number, string, Stance, Props]> = [];
   for (const [gid, pairs] of decoded) {
     const vers = pairs.map(([, ver]) => ver);
     const statedRevs = vers.filter((ver) => ver.event_time !== null).map((ver) => ver.revision);
     for (const [edge, ver] of pairs) {
-      if (ver.event_time === null && statedRevs.some((rev) => rev > ver.revision)) continue;
+      if (ver.event_time === null && undatedReplaced(ver, vers, otherSince.get(ver.stance)!)) continue;
       if (
         ver.event_time !== null &&
         epochMicros(ver.event_time) === epochMicros(ver.created_at) &&

@@ -1187,6 +1187,10 @@ function suite(spec: StoreSpec) {
     const c1 = (await g.preferences.list("team:core", { key: "undated-c1" })).items;
     expect(c1.map((p) => [p.stance, p.event_time?.getUTCFullYear()])).toEqual([["preference", 2013]]);
 
+    await putSeq("undated-last", [[["disinterest", 2012]], [["preference", null]], [["preference", 2010]]]);
+    const uLast = (await g.preferences.list("team:core", { key: "undated-last" })).items;
+    expect(uLast.map((p) => p.stance)).toEqual(["preference"]);
+
     const cases: Array<[string, Array<["preference" | "disinterest", number]>, Array<[string, number]>]> = [
       [
         "tail-1",
