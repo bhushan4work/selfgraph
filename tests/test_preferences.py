@@ -1253,13 +1253,10 @@ def test_2355_single_date_opposite_stance_matches_chronological_order():
     items = [(p.stance, p.event_time.year) for p in run(g.preferences.list("team:core", key="erase-c4")).items]
     assert items == [("preference", 2019)]
 
-
-def test_2355_later_insert_does_not_revive_batch_moved_preference_start():
-    g = fresh_graph("prefs")
-    run(g.insert.facts({"entities": [{"type": "Team", "name": "Core"}, {"type": "Tool", "name": "Slack"}]}))
-    pref = {"subject_entity": "team:core", "key": "chat", "value_entity": "tool:slack"}
-    liked, avoided = (preference_id("team:core", s, "chat", "tool:slack") for s in ("preference", "disinterest"))
-
+    pref = {"subject_entity": "team:core", "key": "batch-move", "value_entity": "tool:slack"}
+    liked_bm, avoided_bm = (
+        preference_id("team:core", s, "batch-move", "tool:slack") for s in ("preference", "disinterest")
+    )
     run(g.insert.facts({"preferences": [{**pref, "stance": "preference", "event_time": "2015-01-01"}]}))
     run(
         g.insert.facts(
@@ -1276,9 +1273,8 @@ def test_2355_later_insert_does_not_revive_batch_moved_preference_start():
             {"preferences": [{**pref, "stance": "disinterest", "event_time": "2014-01-01", "strength": 0.8}]}
         )
     )
-
-    current = run(g.preferences.list("team:core")).items
+    current = run(g.preferences.list("team:core", key="batch-move")).items
     assert [(p.stance, p.event_time.year, p.strength) for p in current] == [("disinterest", 2014, 0.8)]
-    assert run(g.preferences.get(liked, as_of="2012-06-01")) is not None
-    assert run(g.preferences.get(liked, as_of="2016-06-01")) is None
-    assert run(g.preferences.get(avoided, as_of="2016-06-01")) is not None
+    assert run(g.preferences.get(liked_bm, as_of="2012-06-01")) is not None
+    assert run(g.preferences.get(liked_bm, as_of="2016-06-01")) is None
+    assert run(g.preferences.get(avoided_bm, as_of="2016-06-01")) is not None
