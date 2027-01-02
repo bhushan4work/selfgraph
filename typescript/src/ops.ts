@@ -13298,6 +13298,13 @@ function stanceRuns(group: ReadonlyMap<string, EdgeRow[]>): StanceRun[] {
     const statedRevs = vers.filter((ver) => ver.event_time !== null).map((ver) => ver.revision);
     for (const [edge, ver] of pairs) {
       if (ver.event_time === null && statedRevs.some((rev) => rev > ver.revision)) continue;
+      if (
+        ver.event_time !== null &&
+        epochMicros(ver.event_time) === epochMicros(ver.created_at) &&
+        statedRevs.some((rev) => rev < ver.revision)
+      ) {
+        continue;
+      }
       if (ver.event_time !== null && correctedAway(ver.event_time, vers)) continue;
       if (ver.event_time !== null) datedByStance.get(ver.stance)!.add(toIso(ver.event_time) ?? "");
       stampedEvents.push([ver.created_at.getTime(), effectiveTime(ver), ver.revision, gid, ver.stance, edge.props]);
