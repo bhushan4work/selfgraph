@@ -1216,7 +1216,10 @@ function suite(spec: StoreSpec) {
       ],
     ];
     for (const [key, notes, expected] of cases) {
-      await putSeq(key, notes.map((n) => [n]));
+      await putSeq(
+        key,
+        notes.map((n) => [n]),
+      );
       const current = (await g.preferences.list("team:core", { key })).items;
       expect(current.map((p) => [p.stance, p.event_time?.getUTCFullYear()])).toEqual(expected);
     }
