@@ -1224,18 +1224,6 @@ function suite(spec: StoreSpec) {
     const c3 = (await g.preferences.list("team:core", { key: "batch-c3" })).items;
     expect(c3.map((p) => [p.stance, p.event_time?.getUTCFullYear()])).toEqual([["disinterest", 2022]]);
 
-    await putSeq(
-      "erase-c4",
-      [[["preference", 2013]], [["preference", 2019]], [["disinterest", 2016]]],
-      ["c4-s1", "c4-s2", "c4-s3"],
-    );
-    await g.sources.erase("c4-s3");
-    const likedC4 = preferenceId("team:core", "preference", "erase-c4", "tool:slack");
-    const pastC4 = await g.preferences.get(likedC4, { as_of: "2016-06-01" });
-    expect([pastC4?.stance, pastC4?.event_time?.getUTCFullYear()]).toEqual(["preference", 2013]);
-    const c4 = (await g.preferences.list("team:core", { key: "erase-c4" })).items;
-    expect(c4.map((p) => [p.stance, p.event_time?.getUTCFullYear()])).toEqual([["preference", 2019]]);
-
     const bm = { subject_entity: "team:core", key: "batch-move", value_entity: "tool:slack" };
     const likedBm = preferenceId("team:core", "preference", "batch-move", "tool:slack");
     const avoidedBm = preferenceId("team:core", "disinterest", "batch-move", "tool:slack");

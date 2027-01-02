@@ -12349,75 +12349,6 @@ async def list_preferences(
     return [_preference_of(r) for r in await fetch(skip=skip, limit=limit)]
 
 
-async def _heal_deleted_invalidations(
-    runner: GraphPrimitives,
-    ns: str,
-    versions: list[dict],
-    pid: str,
-    known: datetime,
-    restored: Collection[str],
-) -> None:
-    """Clear historical stance invalidations left by a deleted preference so past reads have no hole.
-
-    @param runner (GraphPrimitives): graph runner.
-    @param ns (str): namespace.
-    @param versions (list[dict]): edge versions of the deleted preference.
-    @param pid (str): deleted preference id.
-    @param known (datetime): write timestamp.
-    @param restored (Collection[str]): ids already restored by _restore_stances.
-    @return (None): nothing.
-    """
-    sample = versions[0]
-    key = sample["props"].get("key")
-    edges = await _edges_into(
-        runner, ns, L_PROFILE, None, "from_in", [sample["from_id"]], to_id=sample["to_id"], equals={"key": key}
-    )
-    by_id: dict[str, list[dict]] = {}
-    for edge in edges:
-        if _is_preference_type(edge["type"]) and edge["props"].get("id") != pid:
-            by_id.setdefault(edge["props"]["id"], []).append(edge)
-    stamped = to_iso(known)
-    retired: list[tuple[str, str, str, dict]] = []
-    rows: list[tuple[str, str, str, dict]] = []
-    for other_id, other_edges in by_id.items():
-        ordered = sorted(other_edges, key=_revision)
-        invalidated_times = {
-            effective_time(_preference_of(e)) for e in ordered if e["props"].get("invalidated_by") == pid
-        }
-        if not invalidated_times:
-            continue
-        latest = ordered[-1]
-        if other_id in restored and invalidated_times == {effective_time(_preference_of(latest))}:
-            continue
-        by_time: dict[datetime, dict] = {}
-        for edge in ordered:
-            props = dict(edge["props"])
-            if props.get("invalidated_by") == pid:
-                props["invalidated_by"] = None
-                props["invalidated_at"] = None
-                props["invalidated_known_at"] = None
-            by_time[effective_time(_preference_of(edge))] = props
-        ends = (latest["type"], latest["from_id"], latest["to_id"])
-        if latest["props"].get("is_current"):
-            retired.append((*ends, {**latest["props"], "is_current": False}))
-        rev = _revision(latest)
-        sorted_times = sorted(by_time)
-        for i, at in enumerate(sorted_times):
-            rev += 1
-            is_last = i == len(sorted_times) - 1
-            entry = {
-                **by_time[at],
-                "revision": rev,
-                "is_current": bool(latest["props"].get("is_current")) if is_last else False,
-                "created_at": stamped,
-            }
-            rows.append((*ends, entry))
-    if rows:
-        await _precheck_edges(runner, ns, L_PROFILE, L_ENTITY, [*retired, *rows])
-        await schedule(runner, ns, [props for *_, props in rows])
-        await runner.create_edges(ns, L_PROFILE, L_ENTITY, [*retired, *rows])
-
-
 async def delete_preference(runner: GraphPrimitives, ns: str, pid: str) -> dict[str, int]:
     """Delete a preference and all of its versions, and bring back the opposite stance it retired when still stated.
 
@@ -12442,7 +12373,6 @@ async def delete_preference(runner: GraphPrimitives, ns: str, pid: str) -> dict[
         pref = await get_preference(runner, ns, back)
         if pref is not None:
             await _settle_preference(runner, ns, pref)
-    await _heal_deleted_invalidations(runner, ns, versions, pid, known, restored)
     return {**_NO_DELETES, "deleted_preference_versions": _authored_versions(versions)}
 
 

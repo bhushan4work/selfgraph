@@ -13767,95 +13767,6 @@ export async function listPreferences(
  * @param pid (string): the preference id.
  * @return (DeleteResult): counts of what was removed.
  */
-/**
- * Clear historical stance invalidations left by a deleted preference so past reads have no hole.
- *
- * @param runner (Runner): graph runner.
- * @param ns (string): namespace.
- * @param versions (readonly EdgeRow[]): edge versions of the deleted preference.
- * @param pid (string): deleted preference id.
- * @param known (Date): write timestamp.
- */
-async function healDeletedInvalidations(
-  runner: Runner,
-  ns: string,
-  versions: readonly EdgeRow[],
-  pid: string,
-  known: Date,
-  restored: readonly string[],
-): Promise<void> {
-  const sample = versions[0]!;
-  const filter = { from_label: L_PROFILE, to_label: null, to_id: sample.to_id, equals: { key: sample.props.key } };
-  const edges = await edgesAt(runner, ns, filter, "from_in", [sample.from_id]);
-  const byId = new Map<string, EdgeRow[]>();
-  for (const edge of edges) {
-    const oid = edge.props.id as string;
-    if (isPreferenceType(edge.type) && oid !== pid) {
-      const bucket = byId.get(oid) ?? [];
-      bucket.push(edge);
-      byId.set(oid, bucket);
-    }
-  }
-  const restoredSet = new Set(restored);
-  const stamped = toIso(known);
-  const retired: EdgeWrite[] = [];
-  const rows: EdgeWrite[] = [];
-  for (const [otherId, otherEdges] of byId) {
-    const ordered = [...otherEdges].sort((a, b) => revisionOf(a) - revisionOf(b));
-    const invalidatedTimes = new Set(
-      ordered.filter((e) => e.props.invalidated_by === pid).map((e) => epochMicros(effectiveTime(preferenceOf(e)))),
-    );
-    if (invalidatedTimes.size === 0) continue;
-    const latest = ordered[ordered.length - 1]!;
-    if (
-      restoredSet.has(otherId) &&
-      invalidatedTimes.size === 1 &&
-      invalidatedTimes.has(epochMicros(effectiveTime(preferenceOf(latest))))
-    ) {
-      continue;
-    }
-    const byTime = new Map<number, Props>();
-    for (const edge of ordered) {
-      const props: Props = { ...edge.props };
-      if (props.invalidated_by === pid) {
-        props.invalidated_by = null;
-        props.invalidated_at = null;
-        props.invalidated_known_at = null;
-      }
-      byTime.set(epochMicros(effectiveTime(preferenceOf(edge))), props);
-    }
-    if (latest.props.is_current) {
-      retired.push([latest.type, latest.from_id, latest.to_id, { ...latest.props, is_current: false }]);
-    }
-    let rev = revisionOf(latest);
-    const sortedTimes = [...byTime.keys()].sort((a, b) => a - b);
-    for (const [i, at] of sortedTimes.entries()) {
-      rev += 1;
-      const isLast = i === sortedTimes.length - 1;
-      rows.push([
-        latest.type,
-        latest.from_id,
-        latest.to_id,
-        {
-          ...byTime.get(at)!,
-          revision: rev,
-          is_current: isLast ? Boolean(latest.props.is_current) : false,
-          created_at: stamped,
-        },
-      ]);
-    }
-  }
-  if (rows.length > 0) {
-    await precheckEdges(runner, ns, L_PROFILE, L_ENTITY, [...retired, ...rows]);
-    await schedule(
-      runner,
-      ns,
-      rows.map(([, , , props]) => props),
-    );
-    await runner.createEdges(ns, L_PROFILE, L_ENTITY, [...retired, ...rows]);
-  }
-}
-
 export async function deletePreference(runner: Runner, ns: string, pid: string): Promise<DeleteResult> {
   requireStr("preference id", pid, "id");
   const versions = await typedEdgeVersions(runner, ns, pid, isPreferenceType);
@@ -13870,7 +13781,6 @@ export async function deletePreference(runner: Runner, ns: string, pid: string):
     const pref = await getPreference(runner, ns, back);
     if (pref !== null) await settlePreference(runner, ns, pref);
   }
-  await healDeletedInvalidations(runner, ns, versions, pid, known, restored);
   return { ...NO_DELETES, warnings: [], deleted_preference_versions: authoredVersions(versions) };
 }
 

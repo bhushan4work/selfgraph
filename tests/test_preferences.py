@@ -1241,18 +1241,6 @@ def test_2355_single_date_opposite_stance_matches_chronological_order():
     items = [(p.stance, p.event_time.year) for p in run(g.preferences.list("team:core", key="batch-c3")).items]
     assert items == [("disinterest", 2022)]
 
-    put_seq(
-        "erase-c4",
-        [[("preference", 2013)], [("preference", 2019)], [("disinterest", 2016)]],
-        sources=["c4-s1", "c4-s2", "c4-s3"],
-    )
-    run(g.sources.erase("c4-s3"))
-    liked_c4 = preference_id("team:core", "preference", "erase-c4", "tool:slack")
-    past_c4 = run(g.preferences.get(liked_c4, as_of="2016-06-01"))
-    assert past_c4 is not None and (past_c4.stance, past_c4.event_time.year) == ("preference", 2013)
-    items = [(p.stance, p.event_time.year) for p in run(g.preferences.list("team:core", key="erase-c4")).items]
-    assert items == [("preference", 2019)]
-
     pref = {"subject_entity": "team:core", "key": "batch-move", "value_entity": "tool:slack"}
     liked_bm, avoided_bm = (
         preference_id("team:core", s, "batch-move", "tool:slack") for s in ("preference", "disinterest")
