@@ -13778,10 +13778,8 @@ async function healDeletedInvalidations(
   restored: readonly string[],
 ): Promise<void> {
   const sample = versions[0]!;
-  const edges = await edgesInto(runner, ns, L_PROFILE, null, "from_in", [sample.from_id], {
-    toId: sample.to_id,
-    equals: { key: sample.props.key },
-  });
+  const filter = { from_label: L_PROFILE, to_label: null, to_id: sample.to_id, equals: { key: sample.props.key } };
+  const edges = await edgesAt(runner, ns, filter, "from_in", [sample.from_id]);
   const byId = new Map<string, EdgeRow[]>();
   for (const edge of edges) {
     const oid = edge.props.id as string;
@@ -13798,9 +13796,7 @@ async function healDeletedInvalidations(
   for (const [otherId, otherEdges] of byId) {
     const ordered = [...otherEdges].sort((a, b) => revisionOf(a) - revisionOf(b));
     const invalidatedTimes = new Set(
-      ordered
-        .filter((e) => e.props.invalidated_by === pid)
-        .map((e) => epochMicros(effectiveTime(preferenceOf(e)))),
+      ordered.filter((e) => e.props.invalidated_by === pid).map((e) => epochMicros(effectiveTime(preferenceOf(e)))),
     );
     if (invalidatedTimes.size === 0) continue;
     const latest = ordered[ordered.length - 1]!;
